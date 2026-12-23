@@ -1,0 +1,41 @@
+robot:
+  name: "pan-tilt-tower-v1"
+  type: "pan_tilt"
+  control_hz: 50
+  telemetry_hz: 15
+  watchdog_timeout_ms: 1000
+
+modules:
+  system_stats:
+    enabled: true
+  servo_bus:
+    enabled: true
+    port: "/dev/ttyUSB0"
+    baudrate: 1000000
+    servos:
+      pan:
+        id: 1
+        center_tick: 2048
+        min_deg: -135.0
+        max_deg: 135.0
+        default_speed: 600
+        max_temp_c: 65
+      tilt:
+        id: 2
+        center_tick: 2048
+        min_deg: -45.0
+        max_deg: 60.0
+        default_speed: 500
+        max_temp_c: 65
+  camera:
+    enabled: true
+    device: 0
+    width: 1280
+    height: 720
+    fps: 30
+    jpeg_quality: 80
+  audio_in:
+    enabled: true
+    device: null
+    sample_rate: 16000
+    channels: 1
