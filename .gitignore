@@ -31,5 +31,4 @@ pc-dash/.vite/
 # Misc
 *.log
 *.tmp
-test_*.py
 test_*.jpg

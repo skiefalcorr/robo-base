@@ -100,21 +100,57 @@ class SystemStatsModule(BaseModule):
         return None
 
     def _read_wifi_rssi(self) -> int | None:
-        """Read Wi-Fi RSSI in dBm (Linux iwconfig / Windows netsh)."""
+        """Read Wi-Fi RSSI in dBm.
+
+        Linux: tries /proc/net/wireless first, then `iw dev` as fallback.
+        Windows: returns a simulated value.
+        """
         if self._is_windows:
             import random
             return int(-50 + random.uniform(-10, 5))
 
+        # --- Primary: /proc/net/wireless ---
+        try:
+            with open("/proc/net/wireless", "r") as fh:
+                lines = fh.readlines()
+            # Skip 2 header lines; each subsequent line is one interface
+            for line in lines[2:]:
+                # Format: wlan0: 0000   123.456   -54.  -256        0
+                # Column 3 (index 2 after split) is signal level in dBm
+                parts = line.split()
+                if len(parts) >= 4:
+                    try:
+                        rssi = int(float(parts[2]))
+                        return rssi
+                    except (ValueError, IndexError):
+                        continue
+        except (FileNotFoundError, OSError):
+            pass
+
+        # --- Fallback: iw dev ---
         try:
             import subprocess
             result = subprocess.run(
-                ["iwconfig"], capture_output=True, text=True, timeout=2,
+                ["iw", "dev"], capture_output=True, text=True, timeout=2,
             )
+            # Parse interface names from `iw dev` output
+            interfaces = []
             for line in result.stdout.splitlines():
-                if "Signal level=" in line:
-                    # Format: Signal level=-54 dBm
-                    parts = line.split("Signal level=")[1].split()
-                    return int(parts[0])
+                line = line.strip()
+                if line.startswith("Interface "):
+                    interfaces.append(line.split()[1])
+
+            for iface in interfaces:
+                result = subprocess.run(
+                    ["iw", "dev", iface, "link"],
+                    capture_output=True, text=True, timeout=2,
+                )
+                for line in result.stdout.splitlines():
+                    if "signal:" in line:
+                        # Format: "signal: -54 dBm"
+                        parts = line.split("signal:")[1].strip().split()
+                        return int(parts[0])
         except Exception:
             pass
+
         return None

@@ -25,6 +25,24 @@ class PanTiltController:
         self._servo_bus = servo_bus
         self._sweep_thread: threading.Thread | None = None
         self._sweep_running: bool = False
+        self._sweep_lock: threading.Lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Lifecycle / cancellation
+    # ------------------------------------------------------------------
+
+    def stop(self) -> None:
+        """Cancel any active sweep. Called on E-STOP or shutdown."""
+        self.cancel_sweep()
+
+    def cancel_sweep(self) -> None:
+        """Stop the sweep thread if running."""
+        with self._sweep_lock:
+            self._sweep_running = False
+            thread = self._sweep_thread
+            self._sweep_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
 
     # ------------------------------------------------------------------
     # Action dispatch
@@ -48,29 +66,35 @@ class PanTiltController:
     # ------------------------------------------------------------------
 
     def _look_at(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.cancel_sweep()
         pan_deg = float(params.get("pan_deg", 0.0))
         tilt_deg = float(params.get("tilt_deg", 0.0))
         speed = params.get("speed")
 
-        result = self._servo_bus.enqueue_set_pose(pan_deg, tilt_deg, speed)
+        result = self._servo_bus.enqueue_targets(
+            {"pan": pan_deg, "tilt": tilt_deg}, speed,
+        )
         return {
             "ok": True,
             "clamped": result["clamped"],
             "state": {
-                "pan_deg": result["pan_deg"],
-                "tilt_deg": result["tilt_deg"],
+                "pan_deg": result["targets"].get("pan", 0.0),
+                "tilt_deg": result["targets"].get("tilt", 0.0),
             },
         }
 
     def _center(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.cancel_sweep()
         speed = params.get("speed")
-        result = self._servo_bus.enqueue_set_pose(0.0, 0.0, speed)
+        result = self._servo_bus.enqueue_targets(
+            {"pan": 0.0, "tilt": 0.0}, speed,
+        )
         return {
             "ok": True,
             "clamped": result["clamped"],
             "state": {
-                "pan_deg": result["pan_deg"],
-                "tilt_deg": result["tilt_deg"],
+                "pan_deg": result["targets"].get("pan", 0.0),
+                "tilt_deg": result["targets"].get("tilt", 0.0),
             },
         }
 
@@ -82,17 +106,16 @@ class PanTiltController:
             return {"ok": False, "error": "No pan servo configured"}
 
         # Stop any existing sweep
-        self._sweep_running = False
-        if self._sweep_thread is not None:
-            self._sweep_thread.join(timeout=1.0)
+        self.cancel_sweep()
 
-        self._sweep_running = True
-        self._sweep_thread = threading.Thread(
-            target=self._sweep_loop,
-            args=(pan_cfg.min_deg, pan_cfg.max_deg, speed),
-            daemon=True,
-        )
-        self._sweep_thread.start()
+        with self._sweep_lock:
+            self._sweep_running = True
+            self._sweep_thread = threading.Thread(
+                target=self._sweep_loop,
+                args=(pan_cfg.min_deg, pan_cfg.max_deg, speed),
+                daemon=True,
+            )
+            self._sweep_thread.start()
 
         return {
             "ok": True,
@@ -107,7 +130,9 @@ class PanTiltController:
         step = 1.0  # 1 degree per step
 
         while self._sweep_running:
-            self._servo_bus.enqueue_set_pose(current, 0.0, speed)
+            self._servo_bus.enqueue_targets(
+                {"pan": current, "tilt": 0.0}, speed,
+            )
             current += direction * step
             if current >= max_deg:
                 current = max_deg
@@ -131,9 +156,34 @@ class PanTiltController:
     # Manifest / JSON Schema
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def get_action_schemas() -> list[dict[str, Any]]:
-        """Return JSON Schema definitions for all actions (for manifest)."""
+    def get_action_schemas(self) -> list[dict[str, Any]]:
+        """Return JSON Schema definitions for all actions (for manifest).
+
+        Servo names, min/max degrees, and default speeds are populated
+        dynamically from the loaded profile.
+        """
+        servos = self._profile.modules.servo_bus.servos
+        servo_names = sorted(servos.keys())
+
+        # Build look_at properties dynamically
+        look_at_props: dict[str, Any] = {}
+        look_at_required: list[str] = []
+        for name, cfg in servos.items():
+            look_at_props[f"{name}_deg"] = {
+                "type": "number",
+                "description": (
+                    f"{name.capitalize()} angle in degrees "
+                    f"({cfg.min_deg} to {cfg.max_deg})"
+                ),
+            }
+            look_at_required.append(f"{name}_deg")
+
+        # Default speed: use first servo's default
+        default_speed = 600
+        if servo_names:
+            first_cfg = servos[servo_names[0]]
+            default_speed = first_cfg.default_speed
+
         return [
             {
                 "name": "look_at",
@@ -141,21 +191,14 @@ class PanTiltController:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pan_deg": {
-                            "type": "number",
-                            "description": "Pan angle in degrees (-135 to 135)",
-                        },
-                        "tilt_deg": {
-                            "type": "number",
-                            "description": "Tilt angle in degrees (-45 to 60)",
-                        },
+                        **look_at_props,
                         "speed": {
                             "type": "integer",
                             "description": "Servo speed (0-1023)",
-                            "default": 600,
+                            "default": default_speed,
                         },
                     },
-                    "required": ["pan_deg", "tilt_deg"],
+                    "required": look_at_required,
                 },
             },
             {
@@ -167,7 +210,7 @@ class PanTiltController:
                         "speed": {
                             "type": "integer",
                             "description": "Servo speed (0-1023)",
-                            "default": 600,
+                            "default": default_speed,
                         },
                     },
                 },
@@ -194,7 +237,7 @@ class PanTiltController:
                     "properties": {
                         "servo": {
                             "type": "string",
-                            "enum": ["pan", "tilt"],
+                            "enum": servo_names,
                         },
                         "enabled": {"type": "boolean"},
                     },

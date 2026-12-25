@@ -47,45 +47,65 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
     # --- State bus ---
     state_bus = StateBus()
 
+    # --- Controllers (created early so watchdog can reference them) ---
+    controllers: dict[str, PanTiltController] = {}
+
     # --- Watchdog ---
+    # Arm only after first heartbeat; on timeout, cancel sweeps and log.
+    def _on_watchdog_timeout() -> None:
+        logger.warning("Watchdog tripped: no heartbeat — cancelling active sweeps")
+        for ctrl in controllers.values():
+            if hasattr(ctrl, "stop"):
+                ctrl.stop()
+
     watchdog = Watchdog(
         timeout_ms=profile.robot.watchdog_timeout_ms,
-        on_timeout=lambda: logger.warning("Watchdog tripped: no heartbeat"),
+        on_timeout=_on_watchdog_timeout,
     )
     watchdog.start()
 
-    # --- Modules ---
+    # --- Modules (graceful degradation: wrap each start() in try/except) ---
     modules: dict[str, object] = {}
 
     # System stats
     if profile.modules.system_stats.enabled:
-        sys_stats = SystemStatsModule(profile.modules.system_stats.model_dump())
-        sys_stats.start()
-        modules["system_stats"] = sys_stats
+        try:
+            sys_stats = SystemStatsModule(profile.modules.system_stats.model_dump())
+            sys_stats.start()
+            modules["system_stats"] = sys_stats
+        except Exception as exc:
+            logger.error("Failed to start system_stats: %s", exc)
 
     # Servo bus
+    servo_bus: ServoBusModule | None = None
     if profile.modules.servo_bus.enabled:
-        servo_bus = ServoBusModule(profile, state_bus, mock=mock)
-        servo_bus.start()
-        modules["servo_bus"] = servo_bus
-    else:
-        servo_bus = None  # type: ignore[assignment]
+        try:
+            servo_bus = ServoBusModule(profile, state_bus, mock=mock)
+            servo_bus.start()
+            modules["servo_bus"] = servo_bus
+        except Exception as exc:
+            logger.error("Failed to start servo_bus: %s", exc)
+            servo_bus = None
 
     # Camera
+    camera: CameraModule | None = None
     if profile.modules.camera.enabled:
-        camera = CameraModule(profile, mock=mock)
-        camera.start()
-        modules["camera"] = camera
-    else:
-        camera = None  # type: ignore[assignment]
+        try:
+            camera = CameraModule(profile, mock=mock)
+            camera.start()
+            modules["camera"] = camera
+        except Exception as exc:
+            logger.error("Failed to start camera: %s", exc)
+            camera = None
 
     # Audio input
     if profile.modules.audio_in.enabled:
-        audio = AudioInModule(profile, mock=mock)
-        audio.start()
-        modules["audio_in"] = audio
-    else:
-        audio = None  # type: ignore[assignment]
+        try:
+            audio = AudioInModule(profile, mock=mock)
+            audio.start()
+            modules["audio_in"] = audio
+        except Exception as exc:
+            logger.error("Failed to start audio_in: %s", exc)
 
     # --- Telemetry aggregator thread ---
     def _telemetry_aggregator():
@@ -102,8 +122,7 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
     agg_thread = threading.Thread(target=_telemetry_aggregator, daemon=True)
     agg_thread.start()
 
-    # --- Controllers ---
-    controllers: dict[str, PanTiltController] = {}
+    # --- Controllers (now that servo_bus may be available) ---
     if servo_bus is not None:
         controllers["pan_tilt"] = PanTiltController(profile, servo_bus)
 
@@ -118,23 +137,24 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
         allow_headers=["*"],
     )
 
-    # REST routes
-    if servo_bus is not None and camera is not None:
-        rest_router = create_rest_router(
-            profile, state_bus, servo_bus, camera, controllers,
-        )
-        app.include_router(rest_router)
+    # Always mount REST and WS routers; individual endpoints return 503
+    # when their required module is unavailable.
+    rest_router = create_rest_router(
+        profile, state_bus, servo_bus, camera, controllers,
+    )
+    app.include_router(rest_router)
 
-    # WS routes
-    if servo_bus is not None:
-        ws_router = create_ws_router(profile, state_bus, servo_bus, watchdog)
-        app.include_router(ws_router)
+    ws_router = create_ws_router(profile, state_bus, servo_bus, watchdog)
+    app.include_router(ws_router)
 
     # Shutdown hook
     @app.on_event("shutdown")
     def shutdown():
         logger.info("Shutting down pi-node...")
         watchdog.stop()
+        for ctrl in controllers.values():
+            if hasattr(ctrl, "stop"):
+                ctrl.stop()
         for module in modules.values():
             try:
                 module.stop()  # type: ignore[attr-defined]

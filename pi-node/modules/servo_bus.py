@@ -4,6 +4,11 @@ This module owns the serial port (or mock equivalent).  All reads and
 writes to the servo bus happen inside a single dedicated background
 thread running at `control_hz`.  External callers enqueue commands
 via thread-safe queues; the loop drains them each tick.
+
+Command queue items are tuples:
+    ("set_targets", {"targets": {servo_name: deg, ...}, "speed": int | None})
+    ("set_torque", {"servo": str, "enabled": bool})
+    ("estop", {})
 """
 
 from __future__ import annotations
@@ -23,10 +28,7 @@ from drivers.servo_mock import MockServoBusDriver, deg_to_tick, tick_to_deg
 class ServoBusModule(BaseModule):
     """Single-writer servo bus at 50 Hz.
 
-    Command queue items are tuples:
-        ("set_pose", {"pan_deg": float, "tilt_deg": float, "speed": int})
-        ("set_torque", {"servo": str, "enabled": bool})
-        ("estop", {})
+    All servo names and limits are read from the profile — no hardcoding.
     """
 
     def __init__(
@@ -94,41 +96,38 @@ class ServoBusModule(BaseModule):
     # Command interface (called from REST/WS handlers)
     # ------------------------------------------------------------------
 
-    def enqueue_set_pose(
+    def enqueue_targets(
         self,
-        pan_deg: float,
-        tilt_deg: float,
+        targets: dict[str, float],
         speed: int | None = None,
     ) -> dict[str, Any]:
-        """Enqueue a pose command. Returns clamped flag and clamped values."""
+        """Enqueue a multi-servo target command.
+
+        *targets* maps servo names to desired degrees.  Each value is
+        clamped against the servo's profile min/max.  Returns a dict with
+        ``clamped`` flag and the clamped target values.
+        """
         clamped = False
+        clamped_targets: dict[str, float] = {}
         servo_cfg = self._profile.modules.servo_bus.servos
 
-        # Clamp pan
-        pan_cfg = servo_cfg.get("pan")
-        if pan_cfg:
-            if pan_deg < pan_cfg.min_deg:
-                pan_deg = pan_cfg.min_deg
+        for name, deg in targets.items():
+            cfg = servo_cfg.get(name)
+            if cfg is None:
+                continue
+            if deg < cfg.min_deg:
+                deg = cfg.min_deg
                 clamped = True
-            elif pan_deg > pan_cfg.max_deg:
-                pan_deg = pan_cfg.max_deg
+            elif deg > cfg.max_deg:
+                deg = cfg.max_deg
                 clamped = True
-
-        # Clamp tilt
-        tilt_cfg = servo_cfg.get("tilt")
-        if tilt_cfg:
-            if tilt_deg < tilt_cfg.min_deg:
-                tilt_deg = tilt_cfg.min_deg
-                clamped = True
-            elif tilt_deg > tilt_cfg.max_deg:
-                tilt_deg = tilt_cfg.max_deg
-                clamped = True
+            clamped_targets[name] = deg
 
         self._command_queue.put((
-            "set_pose",
-            {"pan_deg": pan_deg, "tilt_deg": tilt_deg, "speed": speed},
+            "set_targets",
+            {"targets": clamped_targets, "speed": speed},
         ))
-        return {"clamped": clamped, "pan_deg": pan_deg, "tilt_deg": tilt_deg}
+        return {"clamped": clamped, "targets": clamped_targets}
 
     def enqueue_set_torque(self, servo: str, enabled: bool) -> None:
         self._command_queue.put(("set_torque", {"servo": servo, "enabled": enabled}))
@@ -214,12 +213,15 @@ class ServoBusModule(BaseModule):
         if self._driver is None:
             return
 
-        if cmd_type == "set_pose":
-            pan_deg = params.get("pan_deg", 0.0)
-            tilt_deg = params.get("tilt_deg", 0.0)
+        if cmd_type == "set_targets":
+            # Reject pose commands when E-STOP is active or authority is locked
+            if self._state_bus.estop or self._state_bus.authority == "locked":
+                return
+
+            targets: dict[str, float] = params.get("targets", {})
             speed = params.get("speed")
 
-            for name, deg in [("pan", pan_deg), ("tilt", tilt_deg)]:
+            for name, deg in targets.items():
                 cfg = servo_cfg.get(name)
                 if cfg is None:
                     continue

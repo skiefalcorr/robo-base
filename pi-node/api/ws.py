@@ -18,7 +18,7 @@ from modules.servo_bus import ServoBusModule
 def create_ws_router(
     profile: RobotProfile,
     state_bus: StateBus,
-    servo_bus: ServoBusModule,
+    servo_bus: ServoBusModule | None,
     watchdog: Watchdog,
 ) -> APIRouter:
     router = APIRouter()
@@ -66,16 +66,25 @@ def create_ws_router(
                     watchdog.heartbeat()
                     continue
 
-                # Reject all control commands if E-STOP is active
+                # Reject all control commands if E-STOP is active or authority is locked
                 if state_bus.estop:
                     await websocket.send_json({"error": "E-STOP active"})
+                    continue
+                if state_bus.authority == "locked":
+                    await websocket.send_json({"error": "Control locked"})
+                    continue
+
+                if servo_bus is None:
+                    await websocket.send_json({"error": "Servo bus unavailable"})
                     continue
 
                 if msg_type == "set_pose":
                     pan_deg = float(msg.get("pan_deg", 0.0))
                     tilt_deg = float(msg.get("tilt_deg", 0.0))
                     speed = msg.get("speed")
-                    result = servo_bus.enqueue_set_pose(pan_deg, tilt_deg, speed)
+                    result = servo_bus.enqueue_targets(
+                        {"pan": pan_deg, "tilt": tilt_deg}, speed,
+                    )
                     await websocket.send_json({"ok": True, **result})
 
                 elif msg_type == "set_torque":

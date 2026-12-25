@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -42,8 +43,8 @@ class EstopRequest(BaseModel):
 def create_rest_router(
     profile: RobotProfile,
     state_bus: StateBus,
-    servo_bus: ServoBusModule,
-    camera_module: CameraModule,
+    servo_bus: ServoBusModule | None,
+    camera_module: CameraModule | None,
     controllers: dict[str, PanTiltController],
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
@@ -76,12 +77,22 @@ def create_rest_router(
 
     @router.get("/camera/stream")
     async def camera_stream() -> StreamingResponse:
-        """MJPEG multipart stream."""
+        """MJPEG multipart stream — blocks on new frames, no busy-loop."""
+        if camera_module is None:
+            raise HTTPException(status_code=503, detail="Camera module unavailable")
 
-        def generate():
+        async def generate():
             boundary = b"--frame\r\n"
+            last_seq = -1
             while True:
-                jpeg = camera_module.get_latest_jpeg()
+                # Block until a new frame arrives (or timeout)
+                jpeg, seq = await asyncio.to_thread(
+                    camera_module.wait_for_new_frame, last_seq, 2.0,
+                )
+                if seq <= last_seq:
+                    # No new frame within timeout — skip
+                    continue
+                last_seq = seq
                 if jpeg:
                     yield (
                         boundary
@@ -103,6 +114,8 @@ def create_rest_router(
     @router.get("/camera/snapshot")
     async def camera_snapshot(format: str = "jpeg") -> Response:
         """Return a single JPEG frame or base64-encoded JSON."""
+        if camera_module is None:
+            raise HTTPException(status_code=503, detail="Camera module unavailable")
         if format == "base64":
             data = camera_module.get_snapshot(as_base64=True)
             return JSONResponse(content=data)
@@ -124,6 +137,9 @@ def create_rest_router(
         # Authority checks
         if state_bus.estop:
             raise HTTPException(status_code=409, detail="E-STOP is active. Reset via /api/v1/authority.")
+
+        if state_bus.authority == "locked":
+            raise HTTPException(status_code=409, detail="Control is locked. Reset via /api/v1/authority.")
 
         if body.source == "llm" and state_bus.authority == "manual":
             raise HTTPException(
@@ -168,9 +184,14 @@ def create_rest_router(
 
     @router.post("/estop")
     async def trigger_estop(body: EstopRequest | None = None) -> JSONResponse:
-        """Trigger E-STOP: disable torque, lock authority."""
+        """Trigger E-STOP: disable torque, lock authority, cancel sweeps."""
         state_bus.trigger_estop()
-        servo_bus.enqueue_estop()
+        if servo_bus is not None:
+            servo_bus.enqueue_estop()
+        # Cancel any active sweeps on all controllers
+        for ctrl in controllers.values():
+            if hasattr(ctrl, "stop"):
+                ctrl.stop()
         return JSONResponse(content={
             "ok": True,
             "estop": True,

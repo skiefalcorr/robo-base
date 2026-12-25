@@ -27,6 +27,7 @@ class Watchdog:
         self._running: bool = False
         self._thread: threading.Thread | None = None
         self._tripped: bool = False
+        self._armed: bool = False  # Armed only after first heartbeat
 
     # ------------------------------------------------------------------
     # Public API
@@ -37,6 +38,7 @@ class Watchdog:
         with self._lock:
             self._last_heartbeat = time.time()
             self._tripped = False
+            self._armed = True
 
     @property
     def tripped(self) -> bool:
@@ -68,12 +70,14 @@ class Watchdog:
             self._thread = None
 
     def _monitor_loop(self) -> None:
-        """Poll at 10 Hz; trip if heartbeat is stale."""
+        """Poll at 10 Hz; trip if heartbeat is stale (only when armed)."""
         poll_interval = 0.1  # 10 Hz
         while self._running:
             time.sleep(poll_interval)
             callback = None
             with self._lock:
+                if not self._armed:
+                    continue
                 age = time.time() - self._last_heartbeat
                 if age > self._timeout_s and not self._tripped:
                     self._tripped = True
