@@ -347,6 +347,51 @@ Low-latency manual control channel. Messages are JSON objects with a `type` fiel
 
 ---
 
+### `WS /ws/audio_in` (Server → Client)
+
+On-demand live microphone audio stream. The server pushes raw PCM audio chunks
+only while at least one client is connected to this endpoint.
+
+**Connection sequence:**
+
+1. Client opens a WebSocket connection to `/ws/audio_in`.
+2. Server immediately sends **one JSON metadata header frame**:
+
+```json
+{
+  "type": "audio_config",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "pcm_s16le",
+  "chunk_samples": 1024
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `type` | `"audio_config"` | Message type discriminator. |
+| `sample_rate` | `integer` | Samples per second (e.g. `16000`). |
+| `channels` | `integer` | Number of interleaved channels (e.g. `1` for mono). |
+| `format` | `"pcm_s16le"` | Little-endian signed 16-bit PCM. |
+| `chunk_samples` | `integer` | Samples per binary frame (e.g. `1024` ≈ 64 ms at 16 kHz). |
+
+3. Subsequent frames are **raw binary** `pcm_s16le` audio chunks of
+   `chunk_samples × channels × 2` bytes each.
+
+**Error handling:**
+
+| Condition | Behaviour |
+|---|---|
+| `audio_in` module disabled in profile | Server closes with code `1011` and sends `{"error": "audio_in module disabled"}` before closing. |
+| `audio_in` module in error state | Server closes with code `1011` and sends `{"error": "<message>"}` before closing. |
+
+> **On-demand semantics:** PCM capture/broadcast is only active while ≥ 1
+> client is connected. When the last client disconnects, streaming stops.
+> Slow clients are handled by dropping oldest buffered chunks — the capture
+> thread never blocks.
+
+---
+
 ## 3. LLM Tool Schema (OpenAI-Compatible)
 
 The `/api/v1/manifest` response includes controller actions in a format

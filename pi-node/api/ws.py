@@ -1,9 +1,10 @@
-"""WebSocket endpoints for pi-node: /ws/telemetry and /ws/control."""
+"""WebSocket endpoints for pi-node: /ws/telemetry, /ws/control, /ws/audio_in."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import queue
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from core.config import RobotProfile
 from core.state_bus import StateBus
 from core.watchdog import Watchdog
 from modules.servo_bus import ServoBusModule
+from modules.audio_in import AudioInModule
 
 
 def create_ws_router(
@@ -20,6 +22,7 @@ def create_ws_router(
     state_bus: StateBus,
     servo_bus: ServoBusModule | None,
     watchdog: Watchdog,
+    audio_in: AudioInModule | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -100,5 +103,50 @@ def create_ws_router(
             pass
         except Exception:
             pass
+
+    # ------------------------------------------------------------------
+    # WS /ws/audio_in — on-demand PCM audio stream (Server → Client)
+    # ------------------------------------------------------------------
+
+    @router.websocket("/ws/audio_in")
+    async def audio_in_ws(websocket: WebSocket) -> None:
+        await websocket.accept()
+
+        # --- Guard: module must exist and be healthy ---
+        if audio_in is None:
+            await websocket.send_json({"error": "audio_in module not available"})
+            await websocket.close(code=1011)
+            return
+
+        if audio_in.status != "ok":
+            await websocket.send_json(
+                {"error": f"audio_in module is {audio_in.status}"}
+            )
+            await websocket.close(code=1011)
+            return
+
+        # --- Send metadata header ---
+        await websocket.send_json(audio_in.audio_config())
+
+        # --- Subscribe to PCM stream ---
+        sub_queue: queue.Queue[bytes] = audio_in.subscribe()
+
+        try:
+            while True:
+                # Non-blocking drain of the subscriber queue
+                try:
+                    pcm_bytes = sub_queue.get_nowait()
+                    await websocket.send_bytes(pcm_bytes)
+                except queue.Empty:
+                    # No chunk yet — yield to the event loop briefly
+                    await asyncio.sleep(0.005)
+                except WebSocketDisconnect:
+                    break
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            audio_in.unsubscribe(sub_queue)
 
     return router

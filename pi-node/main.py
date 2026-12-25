@@ -99,13 +99,15 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
             camera = None
 
     # Audio input
+    audio_in: AudioInModule | None = None
     if profile.modules.audio_in.enabled:
         try:
-            audio = AudioInModule(profile, mock=mock)
-            audio.start()
-            modules["audio_in"] = audio
+            audio_in = AudioInModule(profile, mock=mock)
+            audio_in.start()
+            modules["audio_in"] = audio_in
         except Exception as exc:
             logger.error("Failed to start audio_in: %s", exc)
+            audio_in = None
 
     # --- Telemetry aggregator thread ---
     def _telemetry_aggregator():
@@ -144,7 +146,7 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
     )
     app.include_router(rest_router)
 
-    ws_router = create_ws_router(profile, state_bus, servo_bus, watchdog)
+    ws_router = create_ws_router(profile, state_bus, servo_bus, watchdog, audio_in)
     app.include_router(ws_router)
 
     # Shutdown hook
