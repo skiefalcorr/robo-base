@@ -104,14 +104,15 @@ export function useRobotLink(): RobotLink {
   // -----------------------------------------------------------------------
 
   const connect = useCallback(() => {
-    // Mark intentional close so onclose handlers don't schedule reconnect
+    // Mark intentional close so onclose handlers don't schedule reconnect.
+    // The flag is reset in onopen (async), NOT synchronously — because
+    // WebSocket.onclose fires asynchronously after .close() is called.
     intentionalCloseRef.current = true;
     telemetryWsRef.current?.close();
     controlWsRef.current?.close();
     if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
     if (staleTimerRef.current) clearInterval(staleTimerRef.current);
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-    intentionalCloseRef.current = false;
 
     setConnection('connecting');
     pushLog('SYS', `Connecting to ${host}…`);
@@ -123,6 +124,7 @@ export function useRobotLink(): RobotLink {
     telemetryWsRef.current = telemetryWs;
 
     telemetryWs.onopen = () => {
+      intentionalCloseRef.current = false;
       reconnectAttemptRef.current = 0;
       connectedRef.current = true;
       setConnection('connected');
@@ -150,7 +152,11 @@ export function useRobotLink(): RobotLink {
     };
 
     telemetryWs.onclose = () => {
-      if (intentionalCloseRef.current) return;
+      if (intentionalCloseRef.current) {
+        // Intentional close (reconnect or unmount) — reset flag and skip
+        intentionalCloseRef.current = false;
+        return;
+      }
       connectedRef.current = false;
       setConnection('reconnecting');
       pushLog('SYS', 'Telemetry disconnected — reconnecting…');
