@@ -148,7 +148,7 @@ export default function MicPanel() {
         />
       )}
 
-      {/* Controls */}
+      {/* Controls — row 1: buttons */}
       <div className="flex items-center gap-2 mt-auto">
         <button
           onClick={toggleListen}
@@ -163,20 +163,6 @@ export default function MicPanel() {
           {listening ? 'Stop' : 'Listen'}
         </button>
 
-        <div className="flex items-center gap-1.5 flex-1">
-          <Volume2 size={13} className="text-slate-500" />
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={volume}
-            onChange={(e) => setVolume(Number(e.target.value))}
-            disabled={!listening}
-            className="flex-1"
-          />
-          <span className="text-[11px] font-mono text-slate-400 w-8">{volume}%</span>
-        </div>
-
         <button
           onClick={recordWav}
           disabled={!listening || recording}
@@ -189,6 +175,21 @@ export default function MicPanel() {
           <Disc3 size={13} />
           {recording ? 'Rec…' : '5s WAV'}
         </button>
+      </div>
+
+      {/* Controls — row 2: volume */}
+      <div className="flex items-center gap-1.5">
+        <Volume2 size={13} className="text-slate-500 shrink-0" />
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={volume}
+          onChange={(e) => setVolume(Number(e.target.value))}
+          disabled={!listening}
+          className="flex-1 min-w-0"
+        />
+        <span className="text-[11px] font-mono text-slate-400 w-8 shrink-0">{volume}%</span>
       </div>
     </div>
   );

@@ -70,6 +70,12 @@ function pushHistoryPoint(
   history: HistoryPoint[],
   snapshot: TelemetrySnapshot,
 ): HistoryPoint[] {
+  // Downsample to 1 point per second so MAX_HISTORY=60 spans 60 seconds
+  const last = history[history.length - 1];
+  if (last && snapshot.ts - last.ts < 1.0) {
+    return history;
+  }
+
   const stats = snapshot.modules.system_stats;
   const audio = snapshot.modules.audio_in;
 

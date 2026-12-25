@@ -116,11 +116,12 @@ class SystemStatsModule(BaseModule):
             # Skip 2 header lines; each subsequent line is one interface
             for line in lines[2:]:
                 # Format: wlan0: 0000   123.456   -54.  -256        0
-                # Column 3 (index 2 after split) is signal level in dBm
+                # Columns: iface: status quality level noise
+                # parts[0]=iface, parts[1]=status, parts[2]=quality, parts[3]=level(dBm)
                 parts = line.split()
-                if len(parts) >= 4:
+                if len(parts) >= 5:
                     try:
-                        rssi = int(float(parts[2]))
+                        rssi = int(float(parts[3]))
                         return rssi
                     except (ValueError, IndexError):
                         continue

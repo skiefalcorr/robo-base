@@ -1,8 +1,8 @@
 """Audio input module — live RMS/dB/clipping telemetry + PCM streaming.
 
-Supports on-demand PCM streaming to WebSocket clients via a thread-safe
-subscriber queue.  Chunks are only generated while at least one subscriber
-is connected; slow subscribers are handled by dropping oldest chunks.
+A single capture loop runs at chunk cadence (chunk_samples / sample_rate).
+Each tick generates one PCM chunk, computes telemetry from that exact buffer,
+and fans the same PCM bytes out to all subscriber queues.
 """
 
 from __future__ import annotations
@@ -36,8 +36,6 @@ class AudioInModule(BaseModule):
         # --- PCM streaming state ---
         self._subscribers: list[queue.Queue[bytes]] = []
         self._subscribers_lock: threading.Lock = threading.Lock()
-        self._stream_thread: threading.Thread | None = None
-        self._streaming: bool = False
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -62,13 +60,12 @@ class AudioInModule(BaseModule):
 
         self._driver.connect()
         self._running = True
-        self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
         self.set_ok()
 
     def stop(self) -> None:
         self._running = False
-        self._stop_streaming()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
@@ -84,44 +81,83 @@ class AudioInModule(BaseModule):
         with self._lock:
             return dict(self._telemetry)
 
-    def _monitor_loop(self) -> None:
+    # ------------------------------------------------------------------
+    # Single capture loop — generates PCM, computes telemetry, fans out
+    # ------------------------------------------------------------------
+
+    def _capture_loop(self) -> None:
+        """One loop at chunk cadence: read PCM → compute telemetry → fan out.
+
+        Uses a drift-corrected scheduler: each iteration targets an absolute
+        deadline (start_time + N * interval) so accumulated sleep overshoot
+        does not cause long-term drift.
+        """
+        audio_cfg = self._profile.modules.audio_in
+        interval = DEFAULT_CHUNK_SAMPLES / audio_cfg.sample_rate
+        start_time = time.monotonic()
+        tick = 0
+
         while self._running:
             try:
-                if self._driver is not None:
-                    telemetry = self._driver.read_telemetry()
+                if self._driver is not None and self._driver.is_connected():
+                    # 1. Generate one PCM chunk
+                    pcm_bytes = self._driver.read_pcm_chunk()
+
+                    # 2. Compute telemetry from the same PCM buffer
+                    telemetry = self._driver.compute_telemetry_from_pcm(pcm_bytes)
                     with self._lock:
                         self._telemetry = telemetry
+
+                    # 3. Fan out to subscribers (if any)
+                    with self._subscribers_lock:
+                        for q in self._subscribers:
+                            try:
+                                q.put_nowait(pcm_bytes)
+                            except queue.Full:
+                                # Drop oldest chunk, then enqueue the new one
+                                try:
+                                    q.get_nowait()
+                                except queue.Empty:
+                                    pass
+                                try:
+                                    q.put_nowait(pcm_bytes)
+                                except queue.Full:
+                                    pass
             except Exception as exc:
                 self.set_error(str(exc))
                 with self._lock:
                     self._telemetry = {"status": "error", "error": str(exc)}
-            time.sleep(0.05)  # 20 Hz
+
+            # Drift-corrected sleep: sleep until the next absolute deadline
+            tick += 1
+            deadline = start_time + tick * interval
+            sleep_time = deadline - time.monotonic()
+            if sleep_time > 0:
+                time.sleep(sleep_time)
+            elif sleep_time < -interval:
+                # We're more than one interval behind — resync to avoid
+                # a burst of catch-up chunks.
+                start_time = time.monotonic()
+                tick = 0
 
     # ------------------------------------------------------------------
     # PCM streaming (subscriber queue)
     # ------------------------------------------------------------------
 
     def subscribe(self) -> queue.Queue[bytes]:
-        """Register a new PCM subscriber. Returns a bounded queue.
-
-        If this is the first subscriber, the PCM capture thread is started.
-        """
+        """Register a new PCM subscriber. Returns a bounded queue."""
         q: queue.Queue[bytes] = queue.Queue(maxsize=_MAX_QUEUE_SIZE)
         with self._subscribers_lock:
             self._subscribers.append(q)
-            if len(self._subscribers) == 1:
-                self._start_streaming()
         return q
 
     def unsubscribe(self, q: queue.Queue[bytes]) -> None:
-        """Remove a subscriber. Stops the capture thread when the last one leaves."""
+        """Remove a subscriber."""
         with self._subscribers_lock:
             try:
                 self._subscribers.remove(q)
             except ValueError:
                 pass
-            if len(self._subscribers) == 0:
-                self._stop_streaming()
 
     @property
     def subscriber_count(self) -> int:
@@ -142,49 +178,3 @@ class AudioInModule(BaseModule):
             "format": "pcm_s16le",
             "chunk_samples": DEFAULT_CHUNK_SAMPLES,
         }
-
-    # ------------------------------------------------------------------
-    # Internal streaming thread
-    # ------------------------------------------------------------------
-
-    def _start_streaming(self) -> None:
-        """Start the PCM capture/broadcast thread (called under _subscribers_lock)."""
-        if self._streaming:
-            return
-        self._streaming = True
-        self._stream_thread = threading.Thread(target=self._stream_loop, daemon=True)
-        self._stream_thread.start()
-
-    def _stop_streaming(self) -> None:
-        """Signal the streaming thread to stop and wait for it."""
-        if not self._streaming:
-            return
-        self._streaming = False
-        if self._stream_thread is not None:
-            self._stream_thread.join(timeout=2.0)
-            self._stream_thread = None
-
-    def _stream_loop(self) -> None:
-        """Generate PCM chunks and fan-out to all subscriber queues."""
-        interval = DEFAULT_CHUNK_SAMPLES / self._profile.modules.audio_in.sample_rate
-        while self._streaming:
-            try:
-                if self._driver is not None and self._driver.is_connected():
-                    pcm_bytes = self._driver.read_pcm_chunk()
-                    with self._subscribers_lock:
-                        for q in self._subscribers:
-                            try:
-                                q.put_nowait(pcm_bytes)
-                            except queue.Full:
-                                # Drop oldest chunk, then enqueue the new one
-                                try:
-                                    q.get_nowait()
-                                except queue.Empty:
-                                    pass
-                                try:
-                                    q.put_nowait(pcm_bytes)
-                                except queue.Full:
-                                    pass
-            except Exception:
-                pass
-            time.sleep(interval)

@@ -48,34 +48,34 @@ export default function PiHealthPanel() {
         <>
           {/* Readouts grid */}
           <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] font-mono">
-            <div className="flex items-center gap-1.5">
-              <Cpu size={11} className="text-slate-500" />
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <Cpu size={11} className="text-slate-500 shrink-0" />
               <span className="text-slate-500">CPU</span>
               <span className={cpuPct > 80 ? 'text-red-400' : cpuPct > 50 ? 'text-amber-400' : 'text-emerald-400'}>
                 {cpuPct.toFixed(1)}%
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <MemoryStick size={11} className="text-slate-500" />
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <MemoryStick size={11} className="text-slate-500 shrink-0" />
               <span className="text-slate-500">RAM</span>
               <span className={ramPct > 80 ? 'text-red-400' : ramPct > 50 ? 'text-amber-400' : 'text-emerald-400'}>
                 {ramPct.toFixed(1)}%
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Thermometer size={11} className="text-slate-500" />
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <Thermometer size={11} className="text-slate-500 shrink-0" />
               <span className="text-slate-500">SoC</span>
               <span className={socTemp > 70 ? 'text-red-400' : socTemp > 55 ? 'text-amber-400' : 'text-emerald-400'}>
                 {socTemp.toFixed(1)}°C
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Wifi size={11} className="text-slate-500" />
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <Wifi size={11} className="text-slate-500 shrink-0" />
               <span className="text-slate-500">WiFi</span>
               <span className={rssiColor(rssi)}>{rssi} dBm</span>
             </div>
-            <div className="flex items-center gap-1.5 col-span-2">
-              <Clock size={11} className="text-slate-500" />
+            <div className="flex items-center gap-1.5 col-span-2 whitespace-nowrap">
+              <Clock size={11} className="text-slate-500 shrink-0" />
               <span className="text-slate-500">Uptime</span>
               <span className="text-slate-300">{formatUptime(uptime)}</span>
             </div>

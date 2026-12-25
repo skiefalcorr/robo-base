@@ -32,3 +32,4 @@ pc-dash/.vite/
 *.log
 *.tmp
 test_*.jpg
+repomix-output.xml

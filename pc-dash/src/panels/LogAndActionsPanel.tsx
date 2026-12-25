@@ -4,7 +4,7 @@
  *   Tab 2: Action Tester (auto-generated form from manifest)
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Terminal, FlaskConical, ChevronDown, ChevronUp, Trash2, Play } from 'lucide-react';
 import { useRobotStore } from '../store/robotStore';
 import { postAction } from '../api/rest';
@@ -19,7 +19,13 @@ const LOG_COLORS: Record<LogLevel, string> = {
 
 function formatTime(ts: number): string {
   const d = new Date(ts);
-  return d.toLocaleTimeString('en-GB', { hour12: false, fractionalSecondDigits: 3 });
+  return d.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+    fractionalSecondDigits: 3,
+  });
 }
 
 export default function LogAndActionsPanel() {
@@ -33,10 +39,12 @@ export default function LogAndActionsPanel() {
 
   const logScrollRef = useRef<HTMLDivElement>(null);
 
-  // Auto-scroll log to bottom
-  if (logScrollRef.current) {
-    logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight;
-  }
+  // Auto-scroll log to bottom when new entries arrive
+  useEffect(() => {
+    if (logScrollRef.current) {
+      logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight;
+    }
+  }, [log]);
 
   // --- Action Tester state ---
   const [selectedController, setSelectedController] = useState('');

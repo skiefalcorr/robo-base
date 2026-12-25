@@ -10,8 +10,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRobotStore } from '../store/robotStore';
 import type { AudioConfigMessage } from '../types/protocol';
 
-const JITTER_BUFFER_MS = 100;
+const JITTER_BUFFER_MS = 500;
 const RECORD_DURATION_S = 5;
+const MAX_DRIFT_MS = 2000;
 
 export interface AudioListener {
   listening: boolean;
@@ -32,6 +33,11 @@ export function useAudioListener(): AudioListener {
   const [volume, setVolumeState] = useState(80);
   const [recording, setRecording] = useState(false);
 
+  // Refs mirroring state for use inside WS callbacks (avoids stale closures)
+  const listeningRef = useRef(false);
+  const recordingRef = useRef(false);
+  const volumeRef = useRef(80);
+
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
@@ -41,7 +47,6 @@ export function useAudioListener(): AudioListener {
 
   // Recording state
   const recordingChunksRef = useRef<Int16Array[]>([]);
-  const recordingStartRef = useRef(0);
   const recordingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // -----------------------------------------------------------------------
@@ -50,6 +55,7 @@ export function useAudioListener(): AudioListener {
 
   const setVolume = useCallback((v: number) => {
     setVolumeState(v);
+    volumeRef.current = v;
     if (gainNodeRef.current) {
       gainNodeRef.current.gain.value = v / 100;
     }
@@ -60,19 +66,20 @@ export function useAudioListener(): AudioListener {
   // -----------------------------------------------------------------------
 
   const recordWav = useCallback(() => {
-    if (!listening) {
+    if (!listeningRef.current) {
       pushLog('ERR', 'Cannot record: not listening');
       return;
     }
-    if (recording) return;
+    if (recordingRef.current) return;
 
+    recordingRef.current = true;
     setRecording(true);
     recordingChunksRef.current = [];
-    recordingStartRef.current = Date.now();
 
     pushLog('SYS', `Recording ${RECORD_DURATION_S}s WAV…`);
 
     recordingTimerRef.current = setTimeout(() => {
+      recordingRef.current = false;
       setRecording(false);
       // Build WAV file and trigger download
       const cfg = audioConfigRef.current;
@@ -97,13 +104,16 @@ export function useAudioListener(): AudioListener {
 
       pushLog('SYS', `WAV saved (${totalSamples} samples, ${(totalSamples / cfg.sample_rate).toFixed(1)}s)`);
     }, RECORD_DURATION_S * 1000);
-  }, [listening, recording, pushLog]);
+  }, [pushLog]);
 
   // -----------------------------------------------------------------------
   // Toggle listen
   // -----------------------------------------------------------------------
 
   const stopListening = useCallback(() => {
+    // Guard: don't log if we were never listening (e.g. StrictMode unmount)
+    const wasListening = listeningRef.current;
+
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -119,9 +129,13 @@ export function useAudioListener(): AudioListener {
       clearTimeout(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
+    listeningRef.current = false;
+    recordingRef.current = false;
     setRecording(false);
     setListening(false);
-    pushLog('SYS', 'Audio listener stopped');
+    if (wasListening) {
+      pushLog('SYS', 'Audio listener stopped');
+    }
   }, [pushLog]);
 
   const startListening = useCallback(() => {
@@ -129,7 +143,7 @@ export function useAudioListener(): AudioListener {
     const ctx = new AudioContext();
     audioCtxRef.current = ctx;
     const gain = ctx.createGain();
-    gain.gain.value = volume / 100;
+    gain.gain.value = volumeRef.current / 100;
     gain.connect(ctx.destination);
     gainNodeRef.current = gain;
     nextPlayTimeRef.current = ctx.currentTime + JITTER_BUFFER_MS / 1000;
@@ -140,6 +154,7 @@ export function useAudioListener(): AudioListener {
     wsRef.current = ws;
 
     ws.onopen = () => {
+      listeningRef.current = true;
       setListening(true);
       pushLog('SYS', 'Audio listener connected');
     };
@@ -162,8 +177,8 @@ export function useAudioListener(): AudioListener {
       const arrayBuffer = event.data as ArrayBuffer;
       const int16 = new Int16Array(arrayBuffer);
 
-      // Record if active
-      if (recording) {
+      // Record if active (use ref, not stale state)
+      if (recordingRef.current) {
         recordingChunksRef.current.push(new Int16Array(int16));
       }
 
@@ -197,17 +212,24 @@ export function useAudioListener(): AudioListener {
       source.connect(gain);
 
       const now = ctx.currentTime;
-      if (nextPlayTimeRef.current < now) {
+      // If we've drifted too far ahead (e.g. tab was backgrounded), snap back
+      if (nextPlayTimeRef.current - now > MAX_DRIFT_MS / 1000) {
         nextPlayTimeRef.current = now + JITTER_BUFFER_MS / 1000;
+      }
+      // If the chunk arrived late, play it immediately — don't add silence.
+      // Reset the schedule so subsequent chunks are relative to this snap point.
+      if (nextPlayTimeRef.current < now) {
+        nextPlayTimeRef.current = now;
       }
       source.start(nextPlayTimeRef.current);
       nextPlayTimeRef.current += buffer.duration;
     };
 
     ws.onclose = () => {
-      if (listening) {
+      if (listeningRef.current) {
         pushLog('SYS', 'Audio listener disconnected');
       }
+      listeningRef.current = false;
       setListening(false);
     };
 
@@ -215,15 +237,15 @@ export function useAudioListener(): AudioListener {
       pushLog('ERR', 'Audio listener WebSocket error');
       ws.close();
     };
-  }, [host, volume, recording, listening, pushLog]);
+  }, [host, pushLog]);
 
   const toggleListen = useCallback(() => {
-    if (listening) {
+    if (listeningRef.current) {
       stopListening();
     } else {
       startListening();
     }
-  }, [listening, startListening, stopListening]);
+  }, [startListening, stopListening]);
 
   // Cleanup on unmount
   useEffect(() => {
