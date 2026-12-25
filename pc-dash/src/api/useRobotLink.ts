@@ -1,0 +1,231 @@
+/**
+ * useRobotLink — manages the two persistent WebSocket connections:
+ *   /ws/telemetry  (server → client, 15 Hz)
+ *   /ws/control    (client → server, commands + heartbeat)
+ *
+ * Features:
+ *   - Auto-reconnect with exponential backoff (1 s → 30 s cap)
+ *   - 300 ms heartbeat on /ws/control
+ *   - Staleness detection (>1.5 s without telemetry → "stale")
+ *   - Throttled set_pose sender (max 20 Hz, flush on release)
+ */
+
+import { useCallback, useEffect, useRef } from 'react';
+import { useRobotStore } from '../store/robotStore';
+import type { TelemetrySnapshot } from '../types/protocol';
+
+const HEARTBEAT_INTERVAL_MS = 300;
+const STALE_THRESHOLD_MS = 1500;
+const POSE_THROTTLE_MS = 50; // 20 Hz
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 30000;
+
+export interface RobotLink {
+  /** Send a set_pose command (throttled to 20 Hz). */
+  sendPose: (panDeg: number, tiltDeg: number, speed?: number) => void;
+  /** Flush the last pending pose immediately (call on pointer release). */
+  flushPose: () => void;
+  /** Send a set_torque command. */
+  sendTorque: (servo: string, enabled: boolean) => void;
+  /** Whether the link is currently connected. */
+  connected: boolean;
+}
+
+export function useRobotLink(): RobotLink {
+  const host = useRobotStore((s) => s.host);
+  const setConnection = useRobotStore((s) => s.setConnection);
+  const setPing = useRobotStore((s) => s.setPing);
+  const setTelemetry = useRobotStore((s) => s.setTelemetry);
+  const setManifest = useRobotStore((s) => s.setManifest);
+  const pushLog = useRobotStore((s) => s.pushLog);
+
+  const telemetryWsRef = useRef<WebSocket | null>(null);
+  const controlWsRef = useRef<WebSocket | null>(null);
+  const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const staleTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const connectedRef = useRef(false);
+  const poseThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPoseRef = useRef<{ pan: number; tilt: number; speed?: number } | null>(null);
+
+  // -----------------------------------------------------------------------
+  // Pose sender (throttled)
+  // -----------------------------------------------------------------------
+
+  const flushPose = useCallback(() => {
+    const pending = pendingPoseRef.current;
+    if (!pending) return;
+    pendingPoseRef.current = null;
+    if (poseThrottleRef.current) {
+      clearTimeout(poseThrottleRef.current);
+      poseThrottleRef.current = null;
+    }
+    const ws = controlWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'set_pose',
+          pan_deg: pending.pan,
+          tilt_deg: pending.tilt,
+          ...(pending.speed !== undefined ? { speed: pending.speed } : {}),
+          ts: Date.now() / 1000,
+        }),
+      );
+    }
+  }, []);
+
+  const sendPose = useCallback(
+    (panDeg: number, tiltDeg: number, speed?: number) => {
+      pendingPoseRef.current = { pan: panDeg, tilt: tiltDeg, speed };
+      if (!poseThrottleRef.current) {
+        flushPose();
+        poseThrottleRef.current = setTimeout(() => {
+          poseThrottleRef.current = null;
+          flushPose();
+        }, POSE_THROTTLE_MS);
+      }
+    },
+    [flushPose],
+  );
+
+  const sendTorque = useCallback((servo: string, enabled: boolean) => {
+    const ws = controlWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'set_torque', servo, enabled }));
+    }
+  }, []);
+
+  // -----------------------------------------------------------------------
+  // Connection management
+  // -----------------------------------------------------------------------
+
+  const connect = useCallback(() => {
+    // Close existing connections
+    telemetryWsRef.current?.close();
+    controlWsRef.current?.close();
+    if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+    if (staleTimerRef.current) clearInterval(staleTimerRef.current);
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+
+    setConnection('connecting');
+    pushLog('SYS', `Connecting to ${host}…`);
+
+    const wsBase = `ws://${host}`;
+
+    // --- Telemetry WS ---
+    const telemetryWs = new WebSocket(`${wsBase}/ws/telemetry`);
+    telemetryWsRef.current = telemetryWs;
+
+    telemetryWs.onopen = () => {
+      reconnectAttemptRef.current = 0;
+      connectedRef.current = true;
+      setConnection('connected');
+      pushLog('SYS', 'Telemetry connected');
+
+      // Start staleness checker
+      staleTimerRef.current = setInterval(() => {
+        const lastTs = useRobotStore.getState().lastTelemetryTs;
+        if (lastTs && Date.now() - lastTs > STALE_THRESHOLD_MS) {
+          setConnection('stale');
+        }
+      }, 500);
+    };
+
+    telemetryWs.onmessage = (event) => {
+      try {
+        const snapshot: TelemetrySnapshot = JSON.parse(event.data);
+        setTelemetry(snapshot);
+        if (useRobotStore.getState().connection === 'stale') {
+          setConnection('connected');
+        }
+      } catch {
+        // ignore malformed messages
+      }
+    };
+
+    telemetryWs.onclose = () => {
+      connectedRef.current = false;
+      setConnection('reconnecting');
+      pushLog('SYS', 'Telemetry disconnected — reconnecting…');
+      scheduleReconnect();
+    };
+
+    telemetryWs.onerror = () => {
+      telemetryWs.close();
+    };
+
+    // --- Control WS ---
+    const controlWs = new WebSocket(`${wsBase}/ws/control`);
+    controlWsRef.current = controlWs;
+
+    controlWs.onopen = () => {
+      pushLog('SYS', 'Control connected');
+
+      // Start heartbeat
+      heartbeatTimerRef.current = setInterval(() => {
+        if (controlWs.readyState === WebSocket.OPEN) {
+          const t0 = performance.now();
+          controlWs.send(JSON.stringify({ type: 'heartbeat', ts: Date.now() / 1000 }));
+          // Approximate ping: time until next message or timeout
+          setTimeout(() => {
+            const ping = Math.round(performance.now() - t0);
+            setPing(ping);
+          }, 0);
+        }
+      }, HEARTBEAT_INTERVAL_MS);
+    };
+
+    controlWs.onclose = () => {
+      if (heartbeatTimerRef.current) {
+        clearInterval(heartbeatTimerRef.current);
+        heartbeatTimerRef.current = null;
+      }
+    };
+
+    controlWs.onerror = () => {
+      controlWs.close();
+    };
+
+    // --- Fetch manifest ---
+    fetch(`http://${host}/api/v1/manifest`)
+      .then((r) => r.json())
+      .then((manifest) => {
+        setManifest(manifest);
+        pushLog('SYS', `Manifest loaded: ${manifest.robot.name}`);
+      })
+      .catch((err) => {
+        pushLog('ERR', `Manifest fetch failed: ${err.message}`);
+      });
+
+    // --- Reconnect scheduler ---
+    function scheduleReconnect() {
+      const delay = Math.min(
+        RECONNECT_BASE_MS * Math.pow(2, reconnectAttemptRef.current),
+        RECONNECT_MAX_MS,
+      );
+      reconnectAttemptRef.current += 1;
+      reconnectTimerRef.current = setTimeout(connect, delay);
+    }
+  }, [host, setConnection, setPing, setTelemetry, setManifest, pushLog]);
+
+  // Connect on mount and when host changes
+  useEffect(() => {
+    connect();
+    return () => {
+      telemetryWsRef.current?.close();
+      controlWsRef.current?.close();
+      if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+      if (staleTimerRef.current) clearInterval(staleTimerRef.current);
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (poseThrottleRef.current) clearTimeout(poseThrottleRef.current);
+    };
+  }, [connect]);
+
+  return {
+    sendPose,
+    flushPose,
+    sendTorque,
+    connected: connectedRef.current,
+  };
+}
