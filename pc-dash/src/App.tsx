@@ -17,7 +17,7 @@ import { postEstop } from './api/rest';
 
 export default function App() {
   // Activate the robot link (connects WS, heartbeat, manifest fetch)
-  const { sendPose, flushPose, sendTorque } = useRobotLink();
+  const { sendPose, flushPose, sendTargets, flushTargets, sendTorque } = useRobotLink();
 
   const host = useRobotStore((s) => s.host);
   const pushLog = useRobotStore((s) => s.pushLog);
@@ -55,8 +55,8 @@ export default function App() {
         </div>
 
         {/* Right column — Servos + Health + Mic */}
-        <div className="w-[420px] shrink-0 flex flex-col gap-3 min-h-0">
-          <ServoPanel sendPose={sendPose} sendTorque={sendTorque} />
+        <div className="w-[460px] shrink-0 flex flex-col gap-3 min-h-0">
+          <ServoPanel sendTargets={sendTargets} flushTargets={flushTargets} sendTorque={sendTorque} />
           <div className="flex gap-3 flex-1 min-h-0">
             <div className="flex-1 min-w-0">
               <PiHealthPanel />

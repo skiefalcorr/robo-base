@@ -6,8 +6,9 @@
  * Features:
  *   - Auto-reconnect with exponential backoff (1 s → 30 s cap)
  *   - 300 ms heartbeat on /ws/control
+ *   - 2 s RTT ping/pong on /ws/control
  *   - Staleness detection (>1.5 s without telemetry → "stale")
- *   - Throttled set_pose sender (max 20 Hz, flush on release)
+ *   - Throttled set_pose / set_targets sender (max 20 Hz, flush on release)
  */
 
 import { useCallback, useEffect, useRef } from 'react';
@@ -15,6 +16,7 @@ import { useRobotStore } from '../store/robotStore';
 import type { TelemetrySnapshot } from '../types/protocol';
 
 const HEARTBEAT_INTERVAL_MS = 300;
+const PING_INTERVAL_MS = 2000;
 const STALE_THRESHOLD_MS = 1500;
 const POSE_THROTTLE_MS = 50; // 20 Hz
 const RECONNECT_BASE_MS = 1000;
@@ -25,6 +27,10 @@ export interface RobotLink {
   sendPose: (panDeg: number, tiltDeg: number, speed?: number) => void;
   /** Flush the last pending pose immediately (call on pointer release). */
   flushPose: () => void;
+  /** Send a generic set_targets command (throttled to 20 Hz). */
+  sendTargets: (targets: Record<string, number>, speed?: number) => void;
+  /** Flush the last pending targets immediately. */
+  flushTargets: () => void;
   /** Send a set_torque command. */
   sendTorque: (servo: string, enabled: boolean) => void;
   /** Whether the link is currently connected. */
@@ -42,12 +48,15 @@ export function useRobotLink(): RobotLink {
   const telemetryWsRef = useRef<WebSocket | null>(null);
   const controlWsRef = useRef<WebSocket | null>(null);
   const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const staleTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
   const connectedRef = useRef(false);
   const poseThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPoseRef = useRef<{ pan: number; tilt: number; speed?: number } | null>(null);
+  const targetsThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTargetsRef = useRef<{ targets: Record<string, number>; speed?: number } | null>(null);
   // Guard: when we intentionally close a WS (reconnect, unmount, host change),
   // don't trigger the onclose → scheduleReconnect loop.
   const intentionalCloseRef = useRef(false);
@@ -92,6 +101,45 @@ export function useRobotLink(): RobotLink {
     [flushPose],
   );
 
+  // -----------------------------------------------------------------------
+  // Generic targets sender (throttled)
+  // -----------------------------------------------------------------------
+
+  const flushTargets = useCallback(() => {
+    const pending = pendingTargetsRef.current;
+    if (!pending) return;
+    pendingTargetsRef.current = null;
+    if (targetsThrottleRef.current) {
+      clearTimeout(targetsThrottleRef.current);
+      targetsThrottleRef.current = null;
+    }
+    const ws = controlWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'set_targets',
+          targets: pending.targets,
+          ...(pending.speed !== undefined ? { speed: pending.speed } : {}),
+          ts: Date.now() / 1000,
+        }),
+      );
+    }
+  }, []);
+
+  const sendTargets = useCallback(
+    (targets: Record<string, number>, speed?: number) => {
+      pendingTargetsRef.current = { targets, speed };
+      if (!targetsThrottleRef.current) {
+        flushTargets();
+        targetsThrottleRef.current = setTimeout(() => {
+          targetsThrottleRef.current = null;
+          flushTargets();
+        }, POSE_THROTTLE_MS);
+      }
+    },
+    [flushTargets],
+  );
+
   const sendTorque = useCallback((servo: string, enabled: boolean) => {
     const ws = controlWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -111,6 +159,7 @@ export function useRobotLink(): RobotLink {
     telemetryWsRef.current?.close();
     controlWsRef.current?.close();
     if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+    if (pingTimerRef.current) clearInterval(pingTimerRef.current);
     if (staleTimerRef.current) clearInterval(staleTimerRef.current);
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
 
@@ -153,7 +202,6 @@ export function useRobotLink(): RobotLink {
 
     telemetryWs.onclose = () => {
       if (intentionalCloseRef.current) {
-        // Intentional close (reconnect or unmount) — reset flag and skip
         intentionalCloseRef.current = false;
         return;
       }
@@ -174,18 +222,41 @@ export function useRobotLink(): RobotLink {
     controlWs.onopen = () => {
       pushLog('SYS', 'Control connected');
 
-      // Start heartbeat
+      // Start heartbeat (300 ms)
       heartbeatTimerRef.current = setInterval(() => {
         if (controlWs.readyState === WebSocket.OPEN) {
           controlWs.send(JSON.stringify({ type: 'heartbeat', ts: Date.now() / 1000 }));
         }
       }, HEARTBEAT_INTERVAL_MS);
+
+      // Start RTT ping (2 s)
+      pingTimerRef.current = setInterval(() => {
+        if (controlWs.readyState === WebSocket.OPEN) {
+          controlWs.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        }
+      }, PING_INTERVAL_MS);
+    };
+
+    controlWs.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'pong' && typeof msg.ts === 'number') {
+          const rtt = Date.now() - msg.ts;
+          setPing(rtt);
+        }
+      } catch {
+        // ignore
+      }
     };
 
     controlWs.onclose = () => {
       if (heartbeatTimerRef.current) {
         clearInterval(heartbeatTimerRef.current);
         heartbeatTimerRef.current = null;
+      }
+      if (pingTimerRef.current) {
+        clearInterval(pingTimerRef.current);
+        pingTimerRef.current = null;
       }
     };
 
@@ -223,15 +294,19 @@ export function useRobotLink(): RobotLink {
       telemetryWsRef.current?.close();
       controlWsRef.current?.close();
       if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+      if (pingTimerRef.current) clearInterval(pingTimerRef.current);
       if (staleTimerRef.current) clearInterval(staleTimerRef.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (poseThrottleRef.current) clearTimeout(poseThrottleRef.current);
+      if (targetsThrottleRef.current) clearTimeout(targetsThrottleRef.current);
     };
   }, [connect]);
 
   return {
     sendPose,
     flushPose,
+    sendTargets,
+    flushTargets,
     sendTorque,
     connected: connectedRef.current,
   };

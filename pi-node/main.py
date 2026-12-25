@@ -64,50 +64,51 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
     )
     watchdog.start()
 
-    # --- Modules (graceful degradation: wrap each start() in try/except) ---
+    # --- Modules (graceful degradation: register before start) ---
     modules: dict[str, object] = {}
 
     # System stats
     if profile.modules.system_stats.enabled:
+        sys_stats = SystemStatsModule(profile.modules.system_stats.model_dump())
+        modules["system_stats"] = sys_stats
         try:
-            sys_stats = SystemStatsModule(profile.modules.system_stats.model_dump())
             sys_stats.start()
-            modules["system_stats"] = sys_stats
         except Exception as exc:
             logger.error("Failed to start system_stats: %s", exc)
+            sys_stats.set_error(str(exc))
 
     # Servo bus
     servo_bus: ServoBusModule | None = None
     if profile.modules.servo_bus.enabled:
+        servo_bus = ServoBusModule(profile, state_bus, mock=mock)
+        modules["servo_bus"] = servo_bus
         try:
-            servo_bus = ServoBusModule(profile, state_bus, mock=mock)
             servo_bus.start()
-            modules["servo_bus"] = servo_bus
         except Exception as exc:
             logger.error("Failed to start servo_bus: %s", exc)
-            servo_bus = None
+            servo_bus.set_error(str(exc))
 
     # Camera
     camera: CameraModule | None = None
     if profile.modules.camera.enabled:
+        camera = CameraModule(profile, mock=mock)
+        modules["camera"] = camera
         try:
-            camera = CameraModule(profile, mock=mock)
             camera.start()
-            modules["camera"] = camera
         except Exception as exc:
             logger.error("Failed to start camera: %s", exc)
-            camera = None
+            camera.set_error(str(exc))
 
     # Audio input
     audio_in: AudioInModule | None = None
     if profile.modules.audio_in.enabled:
+        audio_in = AudioInModule(profile, mock=mock)
+        modules["audio_in"] = audio_in
         try:
-            audio_in = AudioInModule(profile, mock=mock)
             audio_in.start()
-            modules["audio_in"] = audio_in
         except Exception as exc:
             logger.error("Failed to start audio_in: %s", exc)
-            audio_in = None
+            audio_in.set_error(str(exc))
 
     # --- Telemetry aggregator thread ---
     def _telemetry_aggregator():
@@ -146,7 +147,7 @@ def build_app(profile_path: str, mock: bool = False) -> FastAPI:
     )
     app.include_router(rest_router)
 
-    ws_router = create_ws_router(profile, state_bus, servo_bus, watchdog, audio_in)
+    ws_router = create_ws_router(profile, state_bus, servo_bus, watchdog, audio_in, controllers)
     app.include_router(ws_router)
 
     # Shutdown hook

@@ -96,18 +96,15 @@ class MockAudioDriver:
             return pcm_int16.tobytes()
 
     # ------------------------------------------------------------------
-    # Telemetry (computed from the same PCM data)
+    # Telemetry (computed from a given PCM buffer)
     # ------------------------------------------------------------------
 
-    def read_telemetry(self) -> dict[str, Any]:
-        """Return RMS dB, peak amplitude, and clipping flag.
+    def compute_telemetry_from_pcm(self, pcm_bytes: bytes) -> dict[str, Any]:
+        """Compute RMS dB, peak, and clipping from an existing PCM chunk.
 
-        Generates a fresh PCM chunk internally and computes telemetry from it.
+        This avoids generating a second chunk just for telemetry — the caller
+        passes the same buffer that was already produced for streaming.
         """
-        if not self._connected:
-            return {"status": "error", "error": "Mock audio not connected"}
-
-        pcm_bytes = self.read_pcm_chunk()
         pcm = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float64) / 32768.0
 
         rms = float(np.sqrt(np.mean(pcm ** 2)))

@@ -85,6 +85,9 @@ def create_rest_router(
             boundary = b"--frame\r\n"
             last_seq = -1
             while True:
+                # Break out if camera module is no longer healthy
+                if camera_module.status != "ok":
+                    break
                 # Block until a new frame arrives (or timeout)
                 jpeg, seq = await asyncio.to_thread(
                     camera_module.wait_for_new_frame, last_seq, 2.0,

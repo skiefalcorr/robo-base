@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Crosshair, RotateCcw, Move, Video, VideoOff } from 'lucide-react';
-import { useRobotStore, selectCamera, selectEstop, selectAuthority } from '../store/robotStore';
+import { useRobotStore, selectCamera, selectServoBus, selectEstop, selectAuthority } from '../store/robotStore';
 import { streamUrl, snapshotUrl, postAction } from '../api/rest';
 import StatusBadge from '../components/StatusBadge';
 
@@ -20,12 +20,15 @@ export default function VisionPanel({ sendPose, flushPose }: VisionPanelProps) {
   const estop = useRobotStore(selectEstop);
   const authority = useRobotStore(selectAuthority);
   const pushLog = useRobotStore((s) => s.pushLog);
+  const connection = useRobotStore((s) => s.connection);
+  const servoBus = useRobotStore(selectServoBus);
 
   const [streamTs, setStreamTs] = useState(() => Date.now());
   const [jogMode, setJogMode] = useState(false);
   const [aimPos, setAimPos] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   const aimPadRef = useRef<HTMLDivElement>(null);
+  const mjpegRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const camCfg = manifest?.modules.camera;
   const servoCfg = manifest?.modules.servo_bus.servos;
@@ -41,6 +44,29 @@ export default function VisionPanel({ sendPose, flushPose }: VisionPanelProps) {
 
   // --- MJPEG stream URL with cache-buster ---
   const mjpegUrl = streamUrl(host, streamTs);
+
+  // Refresh streamTs when connection transitions to 'connected'
+  useEffect(() => {
+    if (connection === 'connected') {
+      setStreamTs(Date.now());
+    }
+  }, [connection]);
+
+  // Debounced MJPEG retry on error
+  const handleMjpegError = useCallback(() => {
+    if (mjpegRetryRef.current) return; // already scheduled
+    mjpegRetryRef.current = setTimeout(() => {
+      mjpegRetryRef.current = null;
+      setStreamTs(Date.now());
+    }, 1500);
+  }, []);
+
+  // Cleanup retry timer on unmount
+  useEffect(() => {
+    return () => {
+      if (mjpegRetryRef.current) clearTimeout(mjpegRetryRef.current);
+    };
+  }, []);
 
   // --- Aim pad: convert pixel position to degrees ---
   const pixelToDeg = useCallback(
@@ -88,6 +114,15 @@ export default function VisionPanel({ sendPose, flushPose }: VisionPanelProps) {
 
   useEffect(() => {
     if (!jogMode) return;
+
+    // Sync jogRef from latest servo_bus telemetry so WASD starts from actual position
+    const servos = servoBus?.servos;
+    if (servos) {
+      const pan = servos.pan?.deg;
+      const tilt = servos.tilt?.deg;
+      if (pan !== undefined) jogRef.current.pan = pan;
+      if (tilt !== undefined) jogRef.current.tilt = tilt;
+    }
 
     const JOG_SPEED = 30; // degrees per second
     const STEP = JOG_SPEED / 20; // 20 Hz updates
@@ -195,7 +230,7 @@ export default function VisionPanel({ sendPose, flushPose }: VisionPanelProps) {
             src={mjpegUrl}
             alt="Camera stream"
             className="w-full h-full object-contain"
-            onError={() => setStreamTs(Date.now())}
+            onError={handleMjpegError}
           />
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-500">

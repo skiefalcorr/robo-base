@@ -10,7 +10,8 @@ import StatusBadge from '../components/StatusBadge';
 import type { ServoConfig, ServoTelemetry } from '../types/protocol';
 
 interface ServoPanelProps {
-  sendPose: (panDeg: number, tiltDeg: number, speed?: number) => void;
+  sendTargets: (targets: Record<string, number>, speed?: number) => void;
+  flushTargets: () => void;
   sendTorque: (servo: string, enabled: boolean) => void;
 }
 
@@ -26,7 +27,7 @@ function tempBg(tempC: number): string {
   return 'bg-red-500/20 border-red-500/40';
 }
 
-export default function ServoPanel({ sendPose, sendTorque }: ServoPanelProps) {
+export default function ServoPanel({ sendTargets, flushTargets, sendTorque }: ServoPanelProps) {
   const manifest = useRobotStore((s) => s.manifest);
   const servoBus = useRobotStore(selectServoBus);
   const estop = useRobotStore(selectEstop);
@@ -140,17 +141,11 @@ export default function ServoPanel({ sendPose, sendTorque }: ServoPanelProps) {
                 onChange={(e) => {
                   const newDeg = Number(e.target.value);
                   setLocalDeg((prev) => ({ ...prev, [name]: newDeg }));
-                  if (name === 'pan') {
-                    const tiltDeg = servoBus?.servos?.tilt?.deg ?? 0;
-                    sendPose(newDeg, tiltDeg, speed);
-                  } else if (name === 'tilt') {
-                    const panDeg = servoBus?.servos?.pan?.deg ?? 0;
-                    sendPose(panDeg, newDeg, speed);
-                  }
+                  sendTargets({ [name]: newDeg }, speed);
                 }}
                 onPointerDown={() => { draggingRef.current[name] = true; }}
-                onPointerUp={() => { draggingRef.current[name] = false; }}
-                onPointerLeave={() => { draggingRef.current[name] = false; }}
+                onPointerUp={() => { draggingRef.current[name] = false; flushTargets(); }}
+                onPointerLeave={() => { draggingRef.current[name] = false; flushTargets(); }}
                 disabled={controlsDisabled}
                 className="flex-1"
               />

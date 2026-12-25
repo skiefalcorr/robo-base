@@ -23,8 +23,10 @@ def create_ws_router(
     servo_bus: ServoBusModule | None,
     watchdog: Watchdog,
     audio_in: AudioInModule | None = None,
+    controllers: dict[str, Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
+    controllers = controllers or {}
 
     # ------------------------------------------------------------------
     # WS /ws/telemetry — server pushes at telemetry_hz
@@ -69,6 +71,10 @@ def create_ws_router(
                     watchdog.heartbeat()
                     continue
 
+                if msg_type == "ping":
+                    await websocket.send_json({"type": "pong", "ts": msg.get("ts")})
+                    continue
+
                 # Reject all control commands if E-STOP is active or authority is locked
                 if state_bus.estop:
                     await websocket.send_json({"error": "E-STOP active"})
@@ -82,12 +88,29 @@ def create_ws_router(
                     continue
 
                 if msg_type == "set_pose":
+                    # Cancel active sweeps before manual control
+                    for ctrl in controllers.values():
+                        if hasattr(ctrl, "stop"):
+                            ctrl.stop()
                     pan_deg = float(msg.get("pan_deg", 0.0))
                     tilt_deg = float(msg.get("tilt_deg", 0.0))
                     speed = msg.get("speed")
                     result = servo_bus.enqueue_targets(
                         {"pan": pan_deg, "tilt": tilt_deg}, speed,
                     )
+                    await websocket.send_json({"ok": True, **result})
+
+                elif msg_type == "set_targets":
+                    # Cancel active sweeps before manual control
+                    for ctrl in controllers.values():
+                        if hasattr(ctrl, "stop"):
+                            ctrl.stop()
+                    targets = msg.get("targets", {})
+                    if not isinstance(targets, dict):
+                        await websocket.send_json({"error": "targets must be an object"})
+                        continue
+                    speed = msg.get("speed")
+                    result = servo_bus.enqueue_targets(targets, speed)
                     await websocket.send_json({"ok": True, **result})
 
                 elif msg_type == "set_torque":
@@ -133,15 +156,20 @@ def create_ws_router(
 
         try:
             while True:
-                # Non-blocking drain of the subscriber queue
-                try:
-                    pcm_bytes = sub_queue.get_nowait()
-                    await websocket.send_bytes(pcm_bytes)
-                except queue.Empty:
+                # Drain all available chunks from the subscriber queue
+                sent_any = False
+                while True:
+                    try:
+                        pcm_bytes = sub_queue.get_nowait()
+                        await websocket.send_bytes(pcm_bytes)
+                        sent_any = True
+                    except queue.Empty:
+                        break
+                    except WebSocketDisconnect:
+                        raise
+                if not sent_any:
                     # No chunk yet — yield to the event loop briefly
-                    await asyncio.sleep(0.005)
-                except WebSocketDisconnect:
-                    break
+                    await asyncio.sleep(0.002)
         except WebSocketDisconnect:
             pass
         except Exception:

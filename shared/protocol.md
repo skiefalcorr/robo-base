@@ -345,6 +345,44 @@ Low-latency manual control channel. Messages are JSON objects with a `type` fiel
 > If no heartbeat is received within `watchdog_timeout_ms`, the server may
 > trigger a safety stop (configurable per profile).
 
+#### `set_targets`
+```json
+{
+  "type": "set_targets",
+  "targets": { "pan": 10.0, "tilt": -5.0 },
+  "speed": 600,
+  "ts": 1735000000.200
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `"set_targets"` | ✅ | Message type discriminator. |
+| `targets` | `object` | ✅ | Map of servo name → target angle in degrees. Only the listed servos are moved. |
+| `speed` | `integer` | ❌ | Servo speed (0–1023). Defaults to per-servo `default_speed`. |
+| `ts` | `number` | ❌ | Client timestamp for latency measurement. |
+
+> Generic multi-servo target command. Unlike `set_pose` (which is pan-tilt
+> specific), `set_targets` accepts any subset of servo names from the manifest.
+> This is the preferred message for individual servo sliders.
+
+#### `ping` / `pong`
+```json
+// Client → Server
+{ "type": "ping", "ts": 1735000000.300 }
+
+// Server → Client
+{ "type": "pong", "ts": 1735000000.300 }
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `"ping"` / `"pong"` | ✅ | Message type discriminator. |
+| `ts` | `number` | ❌ | Client timestamp echoed back for RTT measurement. |
+
+> The server echoes `ping` as `pong` with the same `ts` so the client can
+> measure round-trip latency. Unlike `heartbeat`, `ping` receives a response.
+
 ---
 
 ### `WS /ws/audio_in` (Server → Client)
