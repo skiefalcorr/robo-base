@@ -3,7 +3,7 @@
  * Zero hardcoded servo names — iterates manifest.modules.servo_bus.servos.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Cog, Power } from 'lucide-react';
 import { useRobotStore, selectServoBus, selectEstop, selectAuthority } from '../store/robotStore';
 import StatusBadge from '../components/StatusBadge';
@@ -37,6 +37,26 @@ export default function ServoPanel({ sendPose, sendTorque }: ServoPanelProps) {
   const servoNames = Object.keys(servosCfg);
 
   const [speed, setSpeed] = useState(600);
+
+  // Local slider state per servo — updates immediately on drag, syncs from telemetry when idle
+  const [localDeg, setLocalDeg] = useState<Record<string, number>>({});
+  const draggingRef = useRef<Record<string, boolean>>({});
+
+  // Sync localDeg from telemetry when not dragging
+  useEffect(() => {
+    const servos = servoBus?.servos;
+    if (!servos) return;
+    setLocalDeg((prev) => {
+      const next = { ...prev };
+      for (const name of servoNames) {
+        if (!draggingRef.current[name]) {
+          const tel = servos[name];
+          if (tel) next[name] = tel.deg;
+        }
+      }
+      return next;
+    });
+  }, [servoBus, servoNames]);
 
   const busStatus = servoBus?.status ?? 'disabled';
 
@@ -81,12 +101,12 @@ export default function ServoPanel({ sendPose, sendTorque }: ServoPanelProps) {
       {servoNames.map((name) => {
         const cfg = servosCfg[name];
         const tel: ServoTelemetry | undefined = servoBus?.servos?.[name];
-        const deg = tel?.deg ?? 0;
         const targetDeg = tel?.target_deg ?? 0;
         const loadPct = tel?.load_pct ?? 0;
         const voltageV = tel?.voltage_v ?? 0;
         const tempC = tel?.temp_c ?? 0;
         const torque = tel?.torque ?? true;
+        const sliderDeg = localDeg[name] ?? tel?.deg ?? 0;
 
         return (
           <div key={name} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 flex flex-col gap-2">
@@ -116,10 +136,10 @@ export default function ServoPanel({ sendPose, sendTorque }: ServoPanelProps) {
                 min={cfg.min_deg}
                 max={cfg.max_deg}
                 step={0.5}
-                value={deg}
+                value={sliderDeg}
                 onChange={(e) => {
                   const newDeg = Number(e.target.value);
-                  // For pan/tilt, send both axes; for other servos, send just this one
+                  setLocalDeg((prev) => ({ ...prev, [name]: newDeg }));
                   if (name === 'pan') {
                     const tiltDeg = servoBus?.servos?.tilt?.deg ?? 0;
                     sendPose(newDeg, tiltDeg, speed);
@@ -128,11 +148,14 @@ export default function ServoPanel({ sendPose, sendTorque }: ServoPanelProps) {
                     sendPose(panDeg, newDeg, speed);
                   }
                 }}
+                onPointerDown={() => { draggingRef.current[name] = true; }}
+                onPointerUp={() => { draggingRef.current[name] = false; }}
+                onPointerLeave={() => { draggingRef.current[name] = false; }}
                 disabled={controlsDisabled}
                 className="flex-1"
               />
-              <span className="text-[11px] font-mono text-slate-300 w-16 text-right">
-                {deg.toFixed(1)}° → {targetDeg.toFixed(1)}°
+              <span className="text-[11px] font-mono text-slate-300 w-20 text-right">
+                {sliderDeg.toFixed(1)}° → {targetDeg.toFixed(1)}°
               </span>
             </div>
 

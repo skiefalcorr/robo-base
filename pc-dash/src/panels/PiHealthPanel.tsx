@@ -81,10 +81,16 @@ export default function PiHealthPanel() {
             </div>
           </div>
 
-          {/* Sparklines */}
-          <div className="flex gap-3 mt-1">
-            <Sparkline data={cpuHistory} label="CPU" color="#38bdf8" min={0} max={100} />
-            <Sparkline data={tempHistory} label="°C" color="#f97316" min={0} max={100} />
+          {/* Sparklines — stacked vertically, each in its own row */}
+          <div className="flex flex-col gap-1.5 mt-1">
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono text-slate-500 w-8 shrink-0">CPU</span>
+              <Sparkline data={cpuHistory} width={140} height={24} color="#38bdf8" min={0} max={100} />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono text-slate-500 w-8 shrink-0">SoC</span>
+              <Sparkline data={tempHistory} width={140} height={24} color="#f97316" min={0} max={100} />
+            </div>
           </div>
         </>
       ) : (

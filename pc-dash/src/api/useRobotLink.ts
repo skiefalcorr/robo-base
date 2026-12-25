@@ -48,6 +48,9 @@ export function useRobotLink(): RobotLink {
   const connectedRef = useRef(false);
   const poseThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPoseRef = useRef<{ pan: number; tilt: number; speed?: number } | null>(null);
+  // Guard: when we intentionally close a WS (reconnect, unmount, host change),
+  // don't trigger the onclose → scheduleReconnect loop.
+  const intentionalCloseRef = useRef(false);
 
   // -----------------------------------------------------------------------
   // Pose sender (throttled)
@@ -101,12 +104,14 @@ export function useRobotLink(): RobotLink {
   // -----------------------------------------------------------------------
 
   const connect = useCallback(() => {
-    // Close existing connections
+    // Mark intentional close so onclose handlers don't schedule reconnect
+    intentionalCloseRef.current = true;
     telemetryWsRef.current?.close();
     controlWsRef.current?.close();
     if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
     if (staleTimerRef.current) clearInterval(staleTimerRef.current);
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    intentionalCloseRef.current = false;
 
     setConnection('connecting');
     pushLog('SYS', `Connecting to ${host}…`);
@@ -145,6 +150,7 @@ export function useRobotLink(): RobotLink {
     };
 
     telemetryWs.onclose = () => {
+      if (intentionalCloseRef.current) return;
       connectedRef.current = false;
       setConnection('reconnecting');
       pushLog('SYS', 'Telemetry disconnected — reconnecting…');
@@ -165,13 +171,7 @@ export function useRobotLink(): RobotLink {
       // Start heartbeat
       heartbeatTimerRef.current = setInterval(() => {
         if (controlWs.readyState === WebSocket.OPEN) {
-          const t0 = performance.now();
           controlWs.send(JSON.stringify({ type: 'heartbeat', ts: Date.now() / 1000 }));
-          // Approximate ping: time until next message or timeout
-          setTimeout(() => {
-            const ping = Math.round(performance.now() - t0);
-            setPing(ping);
-          }, 0);
         }
       }, HEARTBEAT_INTERVAL_MS);
     };
@@ -213,6 +213,7 @@ export function useRobotLink(): RobotLink {
   useEffect(() => {
     connect();
     return () => {
+      intentionalCloseRef.current = true;
       telemetryWsRef.current?.close();
       controlWsRef.current?.close();
       if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
