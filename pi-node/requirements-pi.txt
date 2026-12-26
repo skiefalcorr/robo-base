@@ -1,0 +1,9 @@
+# Hardware-specific dependencies for Orange Pi 4 Pro (Ubuntu Server)
+# Install on top of requirements.txt:
+#   pip install -r requirements.txt -r requirements-pi.txt
+
+# --- Serial communication (STS3215 servo bus) ---
+pyserial>=3.5
+
+# --- Audio (ALSA via PortAudio) ---
+sounddevice>=0.4.6

@@ -1,0 +1,28 @@
+[Unit]
+Description=pi-node — Modular Robot Edge Controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=orangepi
+Group=orangepi
+WorkingDirectory=/home/orangepi/robo-base/pi-node
+ExecStart=/home/orangepi/robo-base/.venv/bin/python main.py --profile ../shared/profiles/pan_tilt_v1.yaml --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pi-node
+
+# Environment
+Environment=PYTHONUNBUFFERED=1
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/orangepi/robo-base
+
+[Install]
+WantedBy=multi-user.target

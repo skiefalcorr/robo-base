@@ -88,6 +88,24 @@ class ServoBusDriver(ABC):
     def read_all_states(self) -> dict[str, ServoState]:
         """Read state from all servos on the bus."""
 
+    def write_all_targets(
+        self,
+        ticks: dict[str, int],
+        speeds: dict[str, int],
+    ) -> None:
+        """Write position + speed targets to multiple servos in one batched call.
+
+        Default implementation falls back to individual ``set_target`` calls.
+        Real drivers should override this with a SyncWrite for efficiency.
+        """
+        for name, tick in ticks.items():
+            speed = speeds.get(name, 600)
+            try:
+                driver = self.get_driver(name)
+                driver.set_target(tick, speed)
+            except KeyError:
+                pass
+
     @abstractmethod
     def is_connected(self) -> bool:
         """Return True if the bus is connected and healthy."""

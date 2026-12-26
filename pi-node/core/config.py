@@ -31,10 +31,36 @@ class ServoConfig(BaseModel):
     max_temp_c: int = 65
 
 
+class MotionConfig(BaseModel):
+    """Second-order dynamics smoothing parameters."""
+
+    preset: str = "organic"  # organic | snappy | raw
+    freq_hz: float = 2.2
+    damping: float = 0.82
+    response: float = -0.2
+    idle_breathing: bool = False
+
+
+class ComplianceConfig(BaseModel):
+    """Hardware RAM compliance + software admittance parameters."""
+
+    enabled: bool = True
+    p_gain: int = 14
+    d_gain: int = 8
+    torque_limit_pct: int = 45
+    admittance_enabled: bool = True
+    load_deadband_pct: float = 18.0
+    yield_gain: float = 0.35
+    max_yield_deg: float = 25.0
+    return_rate: float = 0.92
+
+
 class ServoBusConfig(BaseModel):
     enabled: bool = True
     port: str = "/dev/ttyUSB0"
     baudrate: int = 1000000
+    motion: MotionConfig = Field(default_factory=MotionConfig)
+    compliance: ComplianceConfig = Field(default_factory=ComplianceConfig)
     servos: dict[str, ServoConfig] = Field(default_factory=dict)
 
 

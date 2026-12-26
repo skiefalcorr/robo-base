@@ -81,8 +81,10 @@ class MockServoDriver(ServoDriver):
 
             # Smooth interpolation toward target
             if self._torque:
-                # Speed is in ticks/sec (STS3215 speed register is roughly ticks/sec)
-                max_delta = self._speed * dt
+                # Speed is in ticks/sec (STS3215 speed register is roughly ticks/sec).
+                # speed=0 means "unlimited" on real hardware — use default_speed.
+                effective_speed = self._speed if self._speed > 0 else self.default_speed
+                max_delta = effective_speed * dt
                 diff = self._target_tick - self._tick
                 if abs(diff) <= max_delta:
                     self._tick = self._target_tick

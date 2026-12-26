@@ -28,7 +28,7 @@ class CameraModule(BaseModule):
         super().__init__("camera", profile.modules.camera.model_dump())
         self._profile = profile
         self._mock = mock
-        self._driver: MockCameraDriver | None = None
+        self._driver: MockCameraDriver | Any | None = None
         self._running: bool = False
         self._thread: threading.Thread | None = None
         self._latest_jpeg: bytes = b""
@@ -54,10 +54,14 @@ class CameraModule(BaseModule):
                 jpeg_quality=cam_cfg.jpeg_quality,
             )
         else:
-            # Real driver will be implemented in Phase 4
-            raise NotImplementedError(
-                "Real UVC camera driver not yet implemented (Phase 4). "
-                "Use --mock for development."
+            from drivers.camera_uvc import UVCCameraDriver
+
+            self._driver = UVCCameraDriver(
+                device=cam_cfg.device,
+                width=cam_cfg.width,
+                height=cam_cfg.height,
+                fps=cam_cfg.fps,
+                jpeg_quality=cam_cfg.jpeg_quality,
             )
 
         self._driver.connect()

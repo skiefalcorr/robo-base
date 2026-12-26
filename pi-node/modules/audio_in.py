@@ -27,7 +27,7 @@ class AudioInModule(BaseModule):
         super().__init__("audio_in", profile.modules.audio_in.model_dump())
         self._profile = profile
         self._mock = mock
-        self._driver: MockAudioDriver | None = None
+        self._driver: MockAudioDriver | Any | None = None
         self._running: bool = False
         self._thread: threading.Thread | None = None
         self._telemetry: dict[str, Any] = {"status": "disabled"}
@@ -53,9 +53,12 @@ class AudioInModule(BaseModule):
                 channels=audio_cfg.channels,
             )
         else:
-            raise NotImplementedError(
-                "Real ALSA audio driver not yet implemented (Phase 4). "
-                "Use --mock for development."
+            from drivers.audio_alsa import ALSAAudioInDriver
+
+            self._driver = ALSAAudioInDriver(
+                device=audio_cfg.device,
+                sample_rate=audio_cfg.sample_rate,
+                channels=audio_cfg.channels,
             )
 
         self._driver.connect()

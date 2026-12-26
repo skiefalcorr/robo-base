@@ -36,13 +36,13 @@ echo.
 
 REM --- Start pi-node ---
 echo [1/2] Starting pi-node (mock mode, port %PI_PORT%)...
-start "pi-node" /min cmd /c "cd /d %~dp0pi-node && python main.py --profile ../shared/profiles/pan_tilt_v1.yaml --mock --port %PI_PORT%"
+start "pi-node" /min cmd /c "cd /d %~dp0pi-node && ..\.venv\Scripts\python.exe main.py --profile ../shared/profiles/pan_tilt_v1.yaml --mock --port %PI_PORT%"
 
 REM Wait for pi-node to be ready
 echo       Waiting for pi-node...
 :wait_pi
 timeout /t 1 /nobreak >nul
-python -c "import urllib.request; urllib.request.urlopen('http://localhost:%PI_PORT%/api/v1/manifest', timeout=1)" >nul 2>&1
+%~dp0.venv\Scripts\python.exe -c "import urllib.request; urllib.request.urlopen('http://localhost:%PI_PORT%/api/v1/manifest', timeout=1)" >nul 2>&1
 if errorlevel 1 goto :wait_pi
 echo       pi-node is up.
 
