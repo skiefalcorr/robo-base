@@ -44,12 +44,12 @@ def resolve_preset(preset_name: str, overrides: dict[str, Any] | None = None) ->
     """Return motion parameters for *preset_name*, optionally overridden.
 
     If *overrides* contains ``freq_hz``, ``damping``, or ``response`` keys
-    they take precedence over the preset defaults.
+    with non-None values, they take precedence over the preset defaults.
     """
     base = PRESETS.get(preset_name, PRESETS["organic"]).copy()
     if overrides:
         for key in ("freq_hz", "damping", "response"):
-            if key in overrides:
+            if key in overrides and overrides[key] is not None:
                 base[key] = float(overrides[key])
     return base
 
@@ -165,34 +165,42 @@ class AdmittanceCompliance:
     """Software compliance filter that yields under external load.
 
     When the servo's reported load exceeds a deadband threshold, the filter
-    accumulates a yield offset in the direction of the external push.  When
-    load drops below the deadband, the offset decays exponentially back to
-    zero (spring-back).
+    accumulates a yield offset in the OPPOSITE direction of the motor's
+    resisting load (the servo yields away from the push).  When load drops
+    below the deadband, the offset decays exponentially back to zero
+    (spring-back).
 
     Parameters
     ----------
     load_deadband_pct : float
         Load magnitude below which no yield occurs.
     yield_gain : float
-        Degrees of yield per % excess load per tick.
+        Degrees of yield per second per % excess load (time-based).
     max_yield_deg : float
         Clamp on the absolute yield offset.
     return_rate : float
         Exponential decay factor per tick when load is below deadband
-        (e.g. 0.92 means the offset shrinks to 92% of its previous value).
+        (e.g. 0.92 means the offset shrinks to 92% of its previous value
+        per tick at 50 Hz).
+    invert_load_sign : bool
+        If True, invert the sign of the load before computing yield
+        direction.  Useful if the hardware reports load with the opposite
+        sign convention.
     """
 
     def __init__(
         self,
         load_deadband_pct: float = 18.0,
-        yield_gain: float = 0.35,
+        yield_gain: float = 1.5,
         max_yield_deg: float = 25.0,
         return_rate: float = 0.92,
+        invert_load_sign: bool = False,
     ) -> None:
         self.load_deadband_pct = load_deadband_pct
         self.yield_gain = yield_gain
         self.max_yield_deg = max_yield_deg
         self.return_rate = return_rate
+        self.invert_load_sign = invert_load_sign
         self._yield_offset: float = 0.0
 
     def update(self, dt: float, load_pct: float) -> float:
@@ -201,8 +209,7 @@ class AdmittanceCompliance:
         Parameters
         ----------
         dt : float
-            Time step in seconds (unused for now, reserved for future
-            time-based decay).
+            Time step in seconds.
         load_pct : float
             Signed load percentage from the servo state.  Positive means
             the servo is being pushed in the positive direction.
@@ -212,17 +219,22 @@ class AdmittanceCompliance:
         float
             The current yield offset in degrees.
         """
+        if self.invert_load_sign:
+            load_pct = -load_pct
+
         abs_load = abs(load_pct)
         if abs_load > self.load_deadband_pct:
             excess = abs_load - self.load_deadband_pct
-            direction = 1.0 if load_pct > 0 else -1.0
-            self._yield_offset += direction * excess * self.yield_gain
+            # Yield in the OPPOSITE direction of the resisting load
+            direction = -1.0 if load_pct > 0 else 1.0
+            self._yield_offset += direction * excess * self.yield_gain * dt
             self._yield_offset = max(
                 -self.max_yield_deg,
                 min(self.max_yield_deg, self._yield_offset),
             )
         else:
-            self._yield_offset *= self.return_rate
+            # Time-based decay: return_rate is per-tick at 50 Hz
+            self._yield_offset *= self.return_rate ** (dt * 50.0)
             # Snap to zero when very small to avoid infinite tail
             if abs(self._yield_offset) < 0.01:
                 self._yield_offset = 0.0
@@ -252,3 +264,4 @@ class ServoMotionState:
     desired_deg: float = 0.0
     commanded_deg: float = 0.0
     yield_offset: float = 0.0
+    commanded_speed: int = 0

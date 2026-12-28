@@ -63,10 +63,8 @@ class ALSAAudioInDriver:
             """Called from PortAudio's audio thread for each block."""
             if status:
                 logger.debug("Audio stream status: %s", status)
-            # Convert float32 [-1, 1] to int16 PCM
-            pcm = np.clip(indata, -1.0, 1.0)
-            pcm_int16 = (pcm * 32767.0).astype(np.int16)
-            pcm_bytes = pcm_int16.tobytes()
+            # indata is already int16 — convert directly to bytes
+            pcm_bytes = indata.tobytes()
             try:
                 self._queue.put_nowait(pcm_bytes)
             except queue.Full:
@@ -84,7 +82,7 @@ class ALSAAudioInDriver:
             device=self.device,
             samplerate=self.sample_rate,
             channels=self.channels,
-            dtype="float32",
+            dtype="int16",
             blocksize=self.chunk_samples,
             callback=_callback,
         )

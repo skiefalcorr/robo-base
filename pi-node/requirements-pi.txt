@@ -3,7 +3,8 @@
 #   pip install -r requirements.txt -r requirements-pi.txt
 
 # --- Serial communication (STS3215 servo bus) ---
-pyserial>=3.5
+# Official Feetech servo SDK (provides scservo_sdk package with sms_sts)
+ftservo-python-sdk>=2.0.1
 
 # --- Audio (ALSA via PortAudio) ---
 sounddevice>=0.4.6

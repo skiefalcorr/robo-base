@@ -32,12 +32,17 @@ class ServoConfig(BaseModel):
 
 
 class MotionConfig(BaseModel):
-    """Second-order dynamics smoothing parameters."""
+    """Second-order dynamics smoothing parameters.
+
+    ``freq_hz``, ``damping``, and ``response`` are optional — when left as
+    ``None``, the preset's built-in values are used.  Set them explicitly
+    only to override individual preset parameters.
+    """
 
     preset: str = "organic"  # organic | snappy | raw
-    freq_hz: float = 2.2
-    damping: float = 0.82
-    response: float = -0.2
+    freq_hz: float | None = None
+    damping: float | None = None
+    response: float | None = None
     idle_breathing: bool = False
 
 
@@ -50,7 +55,7 @@ class ComplianceConfig(BaseModel):
     torque_limit_pct: int = 45
     admittance_enabled: bool = True
     load_deadband_pct: float = 18.0
-    yield_gain: float = 0.35
+    yield_gain: float = 1.5
     max_yield_deg: float = 25.0
     return_rate: float = 0.92
 

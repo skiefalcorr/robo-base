@@ -43,7 +43,7 @@ class UVCCameraDriver:
         self.jpeg_quality = jpeg_quality
         self._cap: cv2.VideoCapture | None = None
         self._connected: bool = False
-        self._lock: threading.Lock = threading.Lock()
+        self._lock: threading.RLock = threading.RLock()
         self._last_reconnect_attempt: float = 0.0
         self._actual_fps: float = 0.0
         self._frame_count: int = 0
@@ -130,6 +130,8 @@ class UVCCameraDriver:
             ret, frame = self._cap.read()
             if not ret or frame is None:
                 logger.warning("Camera read failed — marking disconnected")
+                self._cap.release()
+                self._cap = None
                 self._connected = False
                 return None
 

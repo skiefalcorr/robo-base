@@ -1,15 +1,16 @@
 """ALSA audio output driver using sounddevice (PortAudio).
 
 Plays back PCM audio chunks through the system speaker.  Uses a thread-safe
-ring buffer (deque) so the audio callback never blocks.  ``clear()`` empties
-the buffer and outputs silence immediately (zero-latency E-STOP / barge-in).
+byte/sample FIFO buffer so the audio callback never blocks and arbitrary
+chunk sizes from future TTS play gaplessly without truncating samples or
+injecting silence clicks.  ``clear()`` empties the buffer and outputs
+silence immediately (zero-latency E-STOP / barge-in).
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections import deque
 from typing import Any
 
 import numpy as np
@@ -19,8 +20,8 @@ logger = logging.getLogger(__name__)
 # Default chunk size in samples (≈ 64 ms at 16 kHz)
 DEFAULT_CHUNK_SAMPLES: int = 1024
 
-# Maximum buffered audio (≈ 2 s at 64 ms/chunk)
-_MAX_BUFFER_CHUNKS: int = 32
+# Maximum buffered audio in bytes (≈ 2 s at 16 kHz mono int16)
+_MAX_BUFFER_BYTES: int = 16000 * 2 * 2  # sample_rate * 2s * 2 bytes/sample
 
 
 class ALSAAudioOutDriver:
@@ -39,7 +40,8 @@ class ALSAAudioOutDriver:
         self.chunk_samples = chunk_samples
         self._connected: bool = False
         self._stream: Any = None  # sounddevice.OutputStream
-        self._buffer: deque[bytes] = deque(maxlen=_MAX_BUFFER_CHUNKS)
+        # Byte FIFO buffer — supports arbitrary chunk sizes gaplessly
+        self._fifo: bytearray = bytearray()
         self._buffer_lock: threading.Lock = threading.Lock()
         self._playing: bool = False
 
@@ -51,7 +53,8 @@ class ALSAAudioOutDriver:
         """Open the output stream."""
         import sounddevice as sd  # lazy import — only on real hardware
 
-        self._buffer.clear()
+        with self._buffer_lock:
+            self._fifo.clear()
 
         def _callback(
             outdata: np.ndarray,
@@ -63,21 +66,35 @@ class ALSAAudioOutDriver:
             if status:
                 logger.debug("Audio output status: %s", status)
 
+            bytes_needed = frames * self.channels * 2  # int16 = 2 bytes/sample
+
             with self._buffer_lock:
-                if self._buffer:
-                    pcm_bytes = self._buffer.popleft()
+                available = len(self._fifo)
+                if available >= bytes_needed:
+                    # Consume exactly the right number of bytes from the FIFO
+                    pcm_bytes = bytes(self._fifo[:bytes_needed])
+                    del self._fifo[:bytes_needed]
                     pcm = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                    # Reshape to (frames, channels) if needed
                     if pcm.ndim == 1 and self.channels > 1:
                         pcm = np.repeat(pcm[:, np.newaxis], self.channels, axis=1)
-                    # Fill outdata
-                    n = min(len(pcm), frames)
+                    if pcm.ndim == 1:
+                        outdata[:, 0] = pcm[:frames]
+                    else:
+                        outdata[:] = pcm[:frames]
+                    self._playing = True
+                elif available > 0:
+                    # Partial data — play what we have, pad with silence
+                    pcm_bytes = bytes(self._fifo[:available])
+                    del self._fifo[:available]
+                    pcm = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                    n = len(pcm)
+                    if pcm.ndim == 1 and self.channels > 1:
+                        pcm = np.repeat(pcm[:, np.newaxis], self.channels, axis=1)
                     if pcm.ndim == 1:
                         outdata[:n, 0] = pcm[:n]
                     else:
                         outdata[:n] = pcm[:n]
-                    if n < frames:
-                        outdata[n:] = 0.0
+                    outdata[n:] = 0.0
                     self._playing = True
                 else:
                     # No buffered audio — output silence
@@ -109,7 +126,7 @@ class ALSAAudioOutDriver:
             self._stream = None
         self._connected = False
         with self._buffer_lock:
-            self._buffer.clear()
+            self._fifo.clear()
 
     def is_connected(self) -> bool:
         return self._connected and self._stream is not None
@@ -119,9 +136,13 @@ class ALSAAudioOutDriver:
     # ------------------------------------------------------------------
 
     def write_pcm_chunk(self, pcm_bytes: bytes) -> None:
-        """Enqueue a PCM chunk for playback. Drops oldest if buffer is full."""
+        """Append PCM bytes to the FIFO buffer. Drops oldest if buffer is full."""
         with self._buffer_lock:
-            self._buffer.append(pcm_bytes)
+            self._fifo.extend(pcm_bytes)
+            # Cap at ~2 seconds of audio; drop oldest bytes if over
+            if len(self._fifo) > _MAX_BUFFER_BYTES:
+                overflow = len(self._fifo) - _MAX_BUFFER_BYTES
+                del self._fifo[:overflow]
 
     def clear(self) -> None:
         """Immediately empty the buffer. Next callback outputs silence.
@@ -129,7 +150,7 @@ class ALSAAudioOutDriver:
         Zero-latency E-STOP / barge-in.
         """
         with self._buffer_lock:
-            self._buffer.clear()
+            self._fifo.clear()
         self._playing = False
 
     def is_playing(self) -> bool:
@@ -139,5 +160,6 @@ class ALSAAudioOutDriver:
     def buffered_ms(self) -> float:
         """Return the amount of audio buffered in milliseconds."""
         with self._buffer_lock:
-            n_chunks = len(self._buffer)
-        return n_chunks * self.chunk_samples / self.sample_rate * 1000.0
+            n_bytes = len(self._fifo)
+        # bytes / (bytes_per_sample * sample_rate) * 1000
+        return n_bytes / (2 * self.sample_rate) * 1000.0

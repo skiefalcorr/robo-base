@@ -92,6 +92,7 @@ class ServoBusDriver(ABC):
         self,
         ticks: dict[str, int],
         speeds: dict[str, int],
+        accel: int = 0,
     ) -> None:
         """Write position + speed targets to multiple servos in one batched call.
 
@@ -104,6 +105,30 @@ class ServoBusDriver(ABC):
                 driver = self.get_driver(name)
                 driver.set_target(tick, speed)
             except KeyError:
+                pass
+
+    def set_torque(self, servo_name: str, enabled: bool) -> None:
+        """Enable or disable torque on a single servo by name.
+
+        Default implementation delegates to the per-servo driver.
+        Real drivers should override this to send the serial command.
+        """
+        try:
+            driver = self.get_driver(servo_name)
+            driver.set_torque(enabled)
+        except KeyError:
+            pass
+
+    def estop(self) -> None:
+        """Emergency stop: disable torque on all servos.
+
+        Default implementation iterates all drivers and disables torque.
+        Real drivers should override this to broadcast torque-off in one packet.
+        """
+        for driver in self._drivers.values():
+            try:
+                driver.set_torque(False)
+            except Exception:
                 pass
 
     @abstractmethod

@@ -40,6 +40,8 @@ class SystemStatsModule(BaseModule):
             self._thread = None
 
     def get_telemetry(self) -> dict[str, Any]:
+        if self.status == "error":
+            return {"status": "error", "error": self.error}
         with self._lock:
             return dict(self._telemetry)
 

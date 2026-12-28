@@ -149,7 +149,7 @@ class TestAdmittanceCompliance:
         """Load below deadband should produce zero yield."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
@@ -158,53 +158,54 @@ class TestAdmittanceCompliance:
         assert offset == 0.0
 
     def test_yield_above_deadband(self) -> None:
-        """Load above deadband should accumulate yield in the push direction."""
+        """Load above deadband should accumulate yield in the OPPOSITE direction."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
-        # 50% load, 18% deadband → 32% excess → 32 * 0.35 = 11.2 deg/tick
+        # 50% load, 18% deadband → 32% excess → 32 * 1.5 * 0.02 = 0.96 deg
+        # Positive load → yield in negative direction (opposite)
         offset = comp.update(0.02, 50.0)
-        assert offset > 0.0, f"Expected positive yield, got {offset}"
+        assert offset < 0.0, f"Expected negative yield (opposite of positive load), got {offset}"
 
     def test_yield_negative_direction(self) -> None:
-        """Negative load should yield in the negative direction."""
+        """Negative load should yield in the positive direction (opposite)."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
         offset = comp.update(0.02, -50.0)
-        assert offset < 0.0, f"Expected negative yield, got {offset}"
+        assert offset > 0.0, f"Expected positive yield (opposite of negative load), got {offset}"
 
     def test_yield_clamped_to_max(self) -> None:
         """Yield offset should not exceed max_yield_deg."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
         # Apply extreme load for many ticks
         for _ in range(100):
             offset = comp.update(0.02, 100.0)
-        assert offset <= 25.0, f"Yield exceeded max: {offset}"
+        assert abs(offset) <= 25.0, f"Yield exceeded max: {offset}"
 
     def test_spring_back(self) -> None:
         """After load drops below deadband, yield should decay to zero."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
         # Build up yield
         for _ in range(20):
             comp.update(0.02, 80.0)
-        assert comp.yield_offset > 0.0
+        assert comp.yield_offset != 0.0
 
         # Now drop load to zero — should decay
         for _ in range(200):
@@ -216,16 +217,49 @@ class TestAdmittanceCompliance:
         """reset() should zero the yield offset immediately."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
         for _ in range(20):
             comp.update(0.02, 80.0)
-        assert comp.yield_offset > 0.0
+        assert comp.yield_offset != 0.0
 
         comp.reset()
         assert comp.yield_offset == 0.0
+
+    def test_dt_scaling(self) -> None:
+        """Yield should scale with dt (time-based, not per-tick)."""
+        comp = AdmittanceCompliance(
+            load_deadband_pct=18.0,
+            yield_gain=1.5,
+            max_yield_deg=25.0,
+            return_rate=0.92,
+        )
+        # One tick at dt=0.02 with 50% load: 32 * 1.5 * 0.02 = 0.96 deg
+        offset_1 = comp.update(0.02, 50.0)
+
+        comp.reset()
+        # Two ticks at dt=0.01 should produce the same total yield
+        comp.update(0.01, 50.0)
+        offset_2 = comp.update(0.01, 50.0)
+
+        assert abs(offset_1 - offset_2) < 0.01, (
+            f"dt scaling mismatch: single tick={offset_1}, two half-ticks={offset_2}"
+        )
+
+    def test_invert_load_sign(self) -> None:
+        """invert_load_sign=True should flip the yield direction."""
+        comp = AdmittanceCompliance(
+            load_deadband_pct=18.0,
+            yield_gain=1.5,
+            max_yield_deg=25.0,
+            return_rate=0.92,
+            invert_load_sign=True,
+        )
+        # Positive load with invert → treated as negative → yields positive
+        offset = comp.update(0.02, 50.0)
+        assert offset > 0.0, f"Expected positive yield with inverted sign, got {offset}"
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +296,28 @@ class TestPresets:
         assert params["damping"] == 0.9
         assert params["response"] == -0.2  # from preset
 
+    def test_snappy_preset_no_overrides(self) -> None:
+        """preset='snappy' with no overrides should use snappy defaults."""
+        params = resolve_preset("snappy", {})
+        assert params["freq_hz"] == 4.0
+        assert params["damping"] == 1.0
+        assert params["response"] == 0.0
+
+    def test_raw_preset_no_overrides(self) -> None:
+        """preset='raw' with no overrides should use raw defaults."""
+        params = resolve_preset("raw", {})
+        assert params["freq_hz"] == 0.0
+        assert params["damping"] == 1.0
+        assert params["response"] == 0.0
+
+    def test_none_overrides_ignored(self) -> None:
+        """None values in overrides should not clobber preset defaults."""
+        params = resolve_preset("snappy", {"freq_hz": None, "damping": None, "response": None})
+        # None values should be treated as "not provided" — preset defaults win
+        assert params["freq_hz"] == 4.0
+        assert params["damping"] == 1.0
+        assert params["response"] == 0.0
+
 
 # ---------------------------------------------------------------------------
 # E-STOP filter reset integration
@@ -294,14 +350,14 @@ class TestEstopFilterReset:
         """Compliance filter should reset to zero yield on E-STOP."""
         comp = AdmittanceCompliance(
             load_deadband_pct=18.0,
-            yield_gain=0.35,
+            yield_gain=1.5,
             max_yield_deg=25.0,
             return_rate=0.92,
         )
         # Build up yield
         for _ in range(20):
             comp.update(0.02, 80.0)
-        assert comp.yield_offset > 0.0
+        assert comp.yield_offset != 0.0
 
         # E-STOP reset
         comp.reset()

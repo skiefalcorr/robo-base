@@ -81,6 +81,8 @@ class AudioInModule(BaseModule):
     # ------------------------------------------------------------------
 
     def get_telemetry(self) -> dict[str, Any]:
+        if self.status == "error":
+            return {"status": "error", "error": self.error}
         with self._lock:
             return dict(self._telemetry)
 
@@ -91,9 +93,10 @@ class AudioInModule(BaseModule):
     def _capture_loop(self) -> None:
         """One loop at chunk cadence: read PCM → compute telemetry → fan out.
 
-        Uses a drift-corrected scheduler: each iteration targets an absolute
-        deadline (start_time + N * interval) so accumulated sleep overshoot
-        does not cause long-term drift.
+        In mock mode, uses a drift-corrected scheduler so accumulated sleep
+        overshoot does not cause long-term drift.  In real hardware mode,
+        ``read_pcm_chunk()`` blocks on the ALSA callback queue, which is
+        already paced by the hardware audio clock — no additional sleep.
         """
         audio_cfg = self._profile.modules.audio_in
         interval = DEFAULT_CHUNK_SAMPLES / audio_cfg.sample_rate
@@ -105,6 +108,10 @@ class AudioInModule(BaseModule):
                 if self._driver is not None and self._driver.is_connected():
                     # 1. Generate one PCM chunk
                     pcm_bytes = self._driver.read_pcm_chunk()
+
+                    # Recover from transient error state
+                    if self.status == "error":
+                        self.set_ok()
 
                     # 2. Compute telemetry from the same PCM buffer
                     telemetry = self._driver.compute_telemetry_from_pcm(pcm_bytes)
@@ -131,17 +138,20 @@ class AudioInModule(BaseModule):
                 with self._lock:
                     self._telemetry = {"status": "error", "error": str(exc)}
 
-            # Drift-corrected sleep: sleep until the next absolute deadline
-            tick += 1
-            deadline = start_time + tick * interval
-            sleep_time = deadline - time.monotonic()
-            if sleep_time > 0:
-                time.sleep(sleep_time)
-            elif sleep_time < -interval:
-                # We're more than one interval behind — resync to avoid
-                # a burst of catch-up chunks.
-                start_time = time.monotonic()
-                tick = 0
+            # Only use drift-corrected sleep pacing in mock mode.
+            # In real hardware mode, read_pcm_chunk() already blocks on the
+            # ALSA callback queue, which is paced by the hardware audio clock.
+            if self._mock:
+                tick += 1
+                deadline = start_time + tick * interval
+                sleep_time = deadline - time.monotonic()
+                if sleep_time > 0:
+                    time.sleep(sleep_time)
+                elif sleep_time < -interval:
+                    # We're more than one interval behind — resync to avoid
+                    # a burst of catch-up chunks.
+                    start_time = time.monotonic()
+                    tick = 0
 
     # ------------------------------------------------------------------
     # PCM streaming (subscriber queue)

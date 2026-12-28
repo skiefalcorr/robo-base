@@ -68,7 +68,10 @@ class CameraModule(BaseModule):
         self._running = True
         self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
-        self.set_ok()
+        if self._driver.is_connected():
+            self.set_ok()
+        else:
+            self.set_error("Camera disconnected")
 
     def stop(self) -> None:
         self._running = False
@@ -133,6 +136,7 @@ class CameraModule(BaseModule):
     def _capture_loop(self) -> None:
         cam_cfg = self._profile.modules.camera
         period = 1.0 / cam_cfg.fps
+        last_valid_frame_time: float = time.monotonic()
 
         while self._running:
             loop_start = time.monotonic()
@@ -147,6 +151,12 @@ class CameraModule(BaseModule):
                             self._frame_seq += 1
                             self._frame_cond.notify_all()
 
+                        last_valid_frame_time = time.monotonic()
+
+                        # Recover from error state when frames resume
+                        if self.status == "error":
+                            self.set_ok()
+
                         # Rolling 1-second FPS window
                         now = time.monotonic()
                         self._frame_timestamps.append(now)
@@ -157,6 +167,11 @@ class CameraModule(BaseModule):
                         ):
                             self._frame_timestamps.popleft()
                         self._fps = float(len(self._frame_timestamps))
+                    else:
+                        # No frame this tick — check for disconnect
+                        now = time.monotonic()
+                        if now - last_valid_frame_time > 1.0 and self.status != "error":
+                            self.set_error("Camera disconnected")
             except Exception as exc:
                 self.set_error(str(exc))
 

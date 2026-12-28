@@ -14,9 +14,7 @@ modules:
     baudrate: 1000000
     motion:
       preset: "organic"        # organic | snappy | raw
-      freq_hz: 2.2             # Second-order natural frequency (f)
-      damping: 0.82            # Damping ratio (zeta): 1.0 = no overshoot, 0.75-0.85 = subtle organic follow-through
-      response: -0.2           # Initial response (r): <0 gives subtle anticipation
+      # freq_hz, damping, response are optional — omit to use preset defaults
       idle_breathing: false    # Optional subtle 0.4 deg sine wave on tilt when idle
     compliance:
       enabled: true
@@ -25,7 +23,7 @@ modules:
       torque_limit_pct: 45     # Hardware RAM Torque_Limit (0..100% -> 0..1000)
       admittance_enabled: true # Software yield when external load exceeds deadband
       load_deadband_pct: 18.0  # Ignore load below this threshold
-      yield_gain: 0.35         # Degrees of yield per % excess load per tick
+      yield_gain: 1.5          # Degrees of yield per second per % excess load
       max_yield_deg: 25.0      # Clamp maximum software yield offset
       return_rate: 0.92        # Exponential spring-back factor per tick when load drops
     servos:

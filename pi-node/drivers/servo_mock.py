@@ -91,8 +91,15 @@ class MockServoDriver(ServoDriver):
                 else:
                     self._tick += math.copysign(max_delta, diff)
 
-                # Load is proportional to how far from target
-                self._load_pct = min(100.0, abs(diff) / 10.0 + random.uniform(0, 3))
+                # Load is proportional to how far from target, with sign
+                # matching the direction of motion (physically consistent)
+                if abs(diff) > 0.01:
+                    self._load_pct = math.copysign(
+                        min(100.0, abs(diff) / 10.0 + random.uniform(0, 3)),
+                        diff,
+                    )
+                else:
+                    self._load_pct = 0.0
             else:
                 self._load_pct = 0.0
 

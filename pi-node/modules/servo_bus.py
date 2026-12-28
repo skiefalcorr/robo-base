@@ -17,6 +17,7 @@ commands) and ``commanded_deg`` (sent to the driver each tick).
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -99,14 +100,15 @@ class ServoBusModule(BaseModule):
 
         # Initialise per-servo motion state
         motion_cfg = self._profile.modules.servo_bus.motion
-        preset_params = resolve_preset(
-            motion_cfg.preset,
-            {
-                "freq_hz": motion_cfg.freq_hz,
-                "damping": motion_cfg.damping,
-                "response": motion_cfg.response,
-            },
-        )
+        # Only pass non-None overrides so preset defaults are used when unset
+        overrides: dict[str, Any] = {}
+        if motion_cfg.freq_hz is not None:
+            overrides["freq_hz"] = motion_cfg.freq_hz
+        if motion_cfg.damping is not None:
+            overrides["damping"] = motion_cfg.damping
+        if motion_cfg.response is not None:
+            overrides["response"] = motion_cfg.response
+        preset_params = resolve_preset(motion_cfg.preset, overrides)
         comp_cfg = self._profile.modules.servo_bus.compliance
 
         for name, cfg in self._profile.modules.servo_bus.servos.items():
@@ -203,6 +205,8 @@ class ServoBusModule(BaseModule):
     # ------------------------------------------------------------------
 
     def get_telemetry(self) -> dict[str, Any]:
+        if self.status == "error":
+            return {"status": "error", "error": self.error, "servos": {}}
         with self._lock:
             return dict(self._telemetry)
 
@@ -273,14 +277,26 @@ class ServoBusModule(BaseModule):
                                 filtered_deg = ms.desired_deg
                                 ms.motion.reset(ms.desired_deg)
 
-                            # Apply admittance compliance
-                            if comp_cfg.admittance_enabled:
+                            # Apply admittance compliance only when near the
+                            # filtered trajectory (not during commanded moves)
+                            if comp_cfg.admittance_enabled and abs(ms.desired_deg - filtered_deg) < 2.0:
                                 ms.yield_offset = ms.compliance.update(dt, state.load_pct)
                             else:
                                 ms.yield_offset = 0.0
 
+                            # Idle breathing: gentle sine wave on tilt when settled
+                            breathing_offset = 0.0
+                            if (
+                                motion_cfg.idle_breathing
+                                and name == "tilt"
+                                and abs(ms.desired_deg - filtered_deg) < 0.5
+                            ):
+                                breathing_offset = 0.4 * math.sin(
+                                    2 * math.pi * time.monotonic() / 4.5
+                                )
+
                             # Combine and clamp
-                            cmd_deg = filtered_deg + ms.yield_offset
+                            cmd_deg = filtered_deg + ms.yield_offset + breathing_offset
                             cmd_deg = max(cfg.min_deg, min(cfg.max_deg, cmd_deg))
                             ms.commanded_deg = cmd_deg
 
@@ -291,7 +307,7 @@ class ServoBusModule(BaseModule):
                                 # disable hardware trapezoidal limiter
                                 speed = 0
                             else:
-                                speed = max(1, min(cfg.default_speed, 4095))
+                                speed = max(1, min(ms.commanded_speed or cfg.default_speed, 4095))
                             batch_ticks[name] = tick
                             batch_speeds[name] = speed
 
@@ -346,27 +362,20 @@ class ServoBusModule(BaseModule):
                 return
 
             targets: dict[str, float] = params.get("targets", {})
+            speed = params.get("speed")
             for name, deg in targets.items():
                 if name in self._motion_states:
                     self._motion_states[name].desired_deg = deg
+                    if speed is not None:
+                        self._motion_states[name].commanded_speed = speed
 
         elif cmd_type == "set_torque":
             servo_name = params.get("servo", "")
             enabled = params.get("enabled", True)
-            try:
-                driver = self._driver.get_driver(servo_name)
-                driver.set_torque(enabled)
-            except KeyError:
-                pass
+            self._driver.set_torque(servo_name, enabled)
 
         elif cmd_type == "estop":
-            # Disable torque on all servos
-            for name in servo_cfg:
-                try:
-                    driver = self._driver.get_driver(name)
-                    driver.set_torque(False)
-                except KeyError:
-                    pass
+            self._driver.estop()
             # Reset all motion filters to current positions
             for ms in self._motion_states.values():
                 ms.compliance.reset()
